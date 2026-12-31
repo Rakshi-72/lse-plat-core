@@ -118,4 +118,81 @@ mkdir -p "$TMP/repo/docs/state-machines"
   echo "  PASS: Stale *.mmd drift detected by git diff --exit-code."
 )
 
+echo "=== 6. lib-release.yml multi-module tag-only release & git log range ==="
+python3 - <<'PY'
+import json, os, pathlib, re, subprocess, tempfile, textwrap
+
+wf = json.loads(subprocess.check_output(
+    ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))", ".github/workflows/lib-release.yml"],
+    text=True,
+))
+step = next(s for s in wf["jobs"]["verify-and-release"]["steps"] if "Bump POMs (multi-module)" in s["name"])
+assert "git push origin HEAD:main" not in step["run"], "lib-release.yml must not push directly to protected main"
+assert 'git push origin "refs/tags/${RELEASE_TAG}"' in step["run"], "Missing tag push"
+m = re.search(r"python3 - <<'PY'\n(.*?)\nPY", step["run"], re.S)
+assert m, "Could not extract Python bump script from lib-release.yml"
+bump_code = textwrap.dedent(m.group(1))
+
+with tempfile.TemporaryDirectory() as td:
+    root = pathlib.Path(td)
+    (root / "pom.xml").write_text(
+        "<project>\n"
+        "  <parent><groupId>com.lse</groupId><artifactId>lse-service-parent</artifactId><version>0.1.6</version><relativePath/></parent>\n"
+        "  <artifactId>lse-lib-core-platform-base</artifactId>\n"
+        "  <version>0.1.0</version>\n"
+        "  <packaging>pom</packaging>\n"
+        "  <modules><module>mod-a</module><module>mod-b</module></modules>\n"
+        "  <properties>\n"
+        "    <lse.platform.base.version>0.1.0</lse.platform.base.version>\n"
+        "    <lse.assertj.version>3.27.7</lse.assertj.version>\n"
+        "  </properties>\n"
+        "  <dependencyManagement><dependencies>\n"
+        "    <dependency><groupId>com.lse</groupId><artifactId>mod-a</artifactId><version>${lse.platform.base.version}</version></dependency>\n"
+        "    <dependency><groupId>org.assertj</groupId><artifactId>assertj-core</artifactId><version>${lse.assertj.version}</version></dependency>\n"
+        "  </dependencies></dependencyManagement>\n"
+        "</project>\n"
+    )
+    for mod in ("mod-a", "mod-b"):
+        (root / mod).mkdir()
+        (root / mod / "pom.xml").write_text(
+            "<project>\n"
+            "  <parent><groupId>com.lse</groupId><artifactId>lse-lib-core-platform-base</artifactId><version>0.1.0</version></parent>\n"
+            f"  <artifactId>{mod}</artifactId>\n"
+            "</project>\n"
+        )
+    env = dict(os.environ, NEXT_VERSION="0.1.1", EXTRA_VERSION_PROPS="")
+    subprocess.run(["python3", "-c", bump_code], cwd=root, env=env, check=True)
+    r_txt = (root / "pom.xml").read_text()
+    assert "<version>0.1.6</version>" in r_txt, "External parent version must stay untouched!"
+    assert "<version>0.1.1</version>" in r_txt, "Root project version not bumped!"
+    assert "<lse.platform.base.version>0.1.1</lse.platform.base.version>" in r_txt, "Module prop not bumped!"
+    assert "<lse.assertj.version>3.27.7</lse.assertj.version>" in r_txt, "Unrelated dep prop modified!"
+    for mod in ("mod-a", "mod-b"):
+        assert "<version>0.1.1</version>" in (root / mod / "pom.xml").read_text(), f"{mod} parent not bumped!"
+
+    # Verify detached release tag graph: next commit D on main yields only D in v0.1.1..main
+    g = lambda *a: subprocess.check_output(["git", *a], cwd=root, text=True).strip()
+    g("init", "-q", "-b", "main")
+    g("config", "user.email", "ci@lse.local")
+    g("config", "user.name", "LSE CI")
+    g("add", ".")
+    g("commit", "-q", "-m", "chore: base")
+    g("tag", "v0.1.0")
+    (root / "README.md").write_text("merge B\n")
+    g("add", "README.md")
+    g("commit", "-q", "-m", "fix: change B")
+    main_b = g("rev-parse", "HEAD")
+    (root / "pom.xml").write_text(r_txt + "\n")
+    g("add", "pom.xml")
+    g("commit", "-q", "-m", "chore(release): v0.1.1 [skip release]")
+    g("tag", "v0.1.1")
+    g("checkout", "-q", "-B", "main", main_b)
+    (root / "README.md").write_text("merge D\n")
+    g("add", "README.md")
+    g("commit", "-q", "-m", "fix: change D")
+    log = g("log", "v0.1.1..HEAD", "--format=%s")
+    assert log == "fix: change D", f"Expected only D in v0.1.1..HEAD, got: {log!r}"
+print("  PASS: multi-module POM bump + detached tag git log verified.")
+PY
+
 echo "ALL LSE-19 LOCAL VERIFICATION CHECKS PASSED."

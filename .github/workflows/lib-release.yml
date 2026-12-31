@@ -13,10 +13,15 @@ on:
         type: string
         default: "25"
       auto-release:
-        description: "Automatically bump SemVer, deploy, tag, and create a GitHub Release on every merge to main (Option B)"
+        description: "Automatically bump SemVer, deploy, tag, and create a GitHub Release on every merge to main (Option B, tag-only so protected main stays strict)"
         required: false
         type: boolean
         default: true
+      version-properties:
+        description: "Optional comma-separated root pom.xml property names to bump alongside the project version (module properties in dependencyManagement are also auto-detected)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -142,11 +147,12 @@ jobs:
           print(f"Computed next_version={ver} bump={bump}")
           PY
 
-      - name: Bump POM, deploy to GitHub Packages, push tag & create GitHub Release (Option B)
+      - name: Bump POMs (multi-module), deploy to GitHub Packages, push tag & create GitHub Release (Option B)
         if: steps.semver.outputs.bump != '' && steps.semver.outputs.bump != 'none'
         env:
           NEXT_VERSION: ${{ steps.semver.outputs.next_version }}
           RELEASE_TAG: ${{ steps.semver.outputs.tag }}
+          EXTRA_VERSION_PROPS: ${{ inputs.version-properties }}
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -154,24 +160,138 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import os, pathlib, re
+
           ver = os.environ["NEXT_VERSION"]
-          p = pathlib.Path("pom.xml")
-          txt = p.read_text()
-          pm = re.search(r"<parent\b.*?</parent>", txt, flags=re.S)
-          pe = pm.end() if pm else 0
-          sm = re.search(r"<(properties|dependencies|dependencyManagement|build|modules)\b", txt[pe:])
-          we = pe + sm.start() if sm else len(txt)
-          win, n = re.subn(r"(<version>\s*)[^<\s]+(\s*</version>)", rf"\g<1>{ver}\g<2>", txt[pe:we], count=1)
-          if n != 1: raise SystemExit("Could not locate project <version> in pom.xml")
-          p.write_text(txt[:pe] + win + txt[we:])
+          extra_props = [p.strip() for p in os.environ.get("EXTRA_VERSION_PROPS", "").split(",") if p.strip()]
+
+          def read_project_window(txt):
+              pm = re.search(r"<parent\b.*?</parent>", txt, flags=re.S)
+              pe = pm.end() if pm else 0
+              sm = re.search(r"<(properties|dependencies|dependencyManagement|build|modules)\b", txt[pe:])
+              we = pe + sm.start() if sm else len(txt)
+              return pe, we
+
+          def read_artifact_id(txt):
+              pe, we = read_project_window(txt)
+              m = re.search(r"<artifactId>\s*([^<\s]+)\s*</artifactId>", txt[pe:we])
+              return m.group(1) if m else None
+
+          def read_project_version(txt):
+              pe, we = read_project_window(txt)
+              m = re.search(r"<version>\s*([^<\s]+)\s*</version>", txt[pe:we])
+              return m.group(1) if m else None
+
+          def replace_project_version(txt, new_ver):
+              pe, we = read_project_window(txt)
+              win, n = re.subn(r"(<version>\s*)[^<\s]+(\s*</version>)", rf"\g<1>{new_ver}\g<2>", txt[pe:we], count=1)
+              if n != 1:
+                  raise SystemExit("Could not locate project <version> outside <parent>")
+              return txt[:pe] + win + txt[we:]
+
+          def replace_parent_version(txt, expected_parent_id, new_ver):
+              pm = re.search(r"<parent\b.*?</parent>", txt, flags=re.S)
+              if not pm:
+                  return txt, False
+              block = pm.group(0)
+              am = re.search(r"<artifactId>\s*([^<\s]+)\s*</artifactId>", block)
+              if not am or am.group(1) != expected_parent_id:
+                  return txt, False
+              updated, n = re.subn(r"(<version>\s*)[^<\s]+(\s*</version>)", rf"\g<1>{new_ver}\g<2>", block, count=1)
+              if n != 1:
+                  raise SystemExit(f"Could not locate <parent><version> for {expected_parent_id}")
+              return txt[:pm.start()] + updated + txt[pm.end():], True
+
+          def find_module_dirs(txt, base_dir):
+              mods = []
+              for block in re.findall(r"<modules\b[^>]*>(.*?)</modules>", txt, flags=re.S):
+                  for mod in re.findall(r"<module>\s*([^<\s]+)\s*</module>", block):
+                      mods.append(base_dir / mod)
+              return mods
+
+          def detect_module_props(root_txt, module_artifact_ids, old_ver):
+              props = set()
+              for dm in re.findall(r"<dependencyManagement\b[^>]*>(.*?)</dependencyManagement>", root_txt, flags=re.S):
+                  for dep in re.findall(r"<dependency\b[^>]*>(.*?)</dependency>", dm, flags=re.S):
+                      am = re.search(r"<artifactId>\s*([^<\s]+)\s*</artifactId>", dep)
+                      vm = re.search(r"<version>\s*\$\{([^}]+)\}\s*</version>", dep)
+                      if am and vm and am.group(1) in module_artifact_ids:
+                          props.add(vm.group(1))
+              # Only update properties matching the old root version or explicitly requested.
+              confirmed = set(extra_props)
+              for prop_block in re.findall(r"<properties\b[^>]*>(.*?)</properties>", root_txt, flags=re.S):
+                  for prop in props:
+                      m = re.search(rf"<{re.escape(prop)}>\s*([^<\s]+)\s*</{re.escape(prop)}>", prop_block)
+                      if m and m.group(1) == old_ver:
+                          confirmed.add(prop)
+              return sorted(confirmed)
+
+          def replace_property(txt, prop, new_ver):
+              def _sub(match):
+                  inner, n = re.subn(
+                      rf"(<{re.escape(prop)}>\s*)[^<\s]+(\s*</{re.escape(prop)}>)",
+                      rf"\g<1>{new_ver}\g<2>",
+                      match.group(1),
+                      count=1,
+                  )
+                  return f"<properties{match.group(0)[len('<properties'):match.start(1)-match.start(0)]}{inner}</properties>"
+              out, count = re.subn(r"<properties\b[^>]*>(.*?)</properties>", _sub, txt, count=1, flags=re.S)
+              if count != 1 or out == txt:
+                  raise SystemExit(f"Could not update property <{prop}> in root pom.xml")
+              return out
+
+          root_path = pathlib.Path("pom.xml")
+          root_txt = root_path.read_text()
+          root_aid = read_artifact_id(root_txt)
+          old_ver = read_project_version(root_txt)
+          if not root_aid or not old_ver:
+              raise SystemExit("Root pom.xml must declare <artifactId> and <version> outside <parent>")
+
+          module_paths = []
+          module_aids = set()
+          queue = [(m, root_aid) for m in find_module_dirs(root_txt, pathlib.Path("."))]
+          while queue:
+              mod_dir, expected_parent = queue.pop(0)
+              mod_pom = mod_dir / "pom.xml"
+              if not mod_pom.is_file():
+                  raise SystemExit(f"Declared module POM not found: {mod_pom}")
+              mod_txt = mod_pom.read_text()
+              aid = read_artifact_id(mod_txt)
+              if aid:
+                  module_aids.add(aid)
+              module_paths.append((mod_pom, expected_parent))
+              if aid:
+                  queue.extend((m, aid) for m in find_module_dirs(mod_txt, mod_dir))
+
+          props_to_bump = detect_module_props(root_txt, module_aids, old_ver)
+          updated_root = replace_project_version(root_txt, ver)
+          for prop in props_to_bump:
+              updated_root = replace_property(updated_root, prop, ver)
+          root_path.write_text(updated_root)
+          touched = [str(root_path)]
+          print(f"Updated {root_path}: {old_ver} -> {ver} (props={props_to_bump})")
+
+          for mod_pom, expected_parent in module_paths:
+              mod_txt = mod_pom.read_text()
+              updated_mod, parent_changed = replace_parent_version(mod_txt, expected_parent, ver)
+              if read_project_version(updated_mod) == old_ver:
+                  updated_mod = replace_project_version(updated_mod, ver)
+              if updated_mod != mod_txt:
+                  mod_pom.write_text(updated_mod)
+                  touched.append(str(mod_pom))
+                  print(f"Updated {mod_pom} (parent_bumped={parent_changed})")
+
+          pathlib.Path(".lse-bumped-poms.txt").write_text("\n".join(touched) + "\n")
           PY
           ./mvnw -B -DskipTests deploy
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add pom.xml
+          while IFS= read -r pom_file; do
+            [ -n "$pom_file" ] && git add "$pom_file"
+          done < .lse-bumped-poms.txt
+          rm -f .lse-bumped-poms.txt
+          # Tag-only release commit: tag carries exact bumped POMs without pushing to protected main.
           git commit -m "chore(release): ${RELEASE_TAG} [skip release]"
           git tag -a "$RELEASE_TAG" -m "Release ${RELEASE_TAG}"
-          git push origin HEAD:main
           git push origin "refs/tags/${RELEASE_TAG}"
           gh release create "$RELEASE_TAG" --generate-notes --title "$RELEASE_TAG"
 

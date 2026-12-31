@@ -5,7 +5,7 @@ on:
 permissions: { contents: write, packages: write, pull-requests: read }
 jobs:
   ci:
-    uses: Rakshi-72/lse-plat-core/.github/workflows/quarkus-service.yml@v0.1.0
+    uses: Rakshi-72/lse-plat-core/.github/workflows/quarkus-service.yml@v0.1.4
     with:
       service-name: lse-ms-edsoa-core-inventory-service
       component: commerce

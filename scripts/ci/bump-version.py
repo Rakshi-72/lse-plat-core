@@ -2,9 +2,13 @@
 """Conventional-Commit SemVer bumper for Option B auto-release on merge to main.
 
 Computes the next X.Y.Z version from git commits since the latest vX.Y.Z tag:
-  - BREAKING CHANGE / BREAKING-CHANGE / <type>! -> major
-  - feat: / feat(...):                          -> minor
-  - any other non-release merge (fix/chore/etc) -> patch
+  - Pre-production (0.x.y, major == 0):
+      - BREAKING CHANGE / BREAKING-CHANGE / <type>! -> minor (e.g. 0.1.0 -> 0.2.0)
+      - feat / fix / chore / any non-release merge  -> patch (e.g. 0.1.0 -> 0.1.1)
+  - Production (>= 1.0.0, major >= 1):
+      - BREAKING CHANGE / BREAKING-CHANGE / <type>! -> major (e.g. 1.x.y -> 2.0.0)
+      - feat: / feat(...):                          -> minor (e.g. 1.0.0 -> 1.1.0)
+      - any other non-release merge                 -> patch (e.g. 1.0.0 -> 1.0.1)
 
 Zero external dependencies (Python 3 stdlib only).
 """
@@ -123,7 +127,8 @@ def compute_next(pom_path: pathlib.Path) -> tuple[str, str]:
         raw_log = run_git("log", "--format=%s%n%b%n---LSE_COMMIT_END---")
 
     commits = [c.strip() for c in raw_log.split("---LSE_COMMIT_END---") if c.strip()]
-    bump = "patch"
+    has_breaking = False
+    has_feat = False
     non_release_found = False
     for msg in commits:
         subject = msg.splitlines()[0].strip()
@@ -131,21 +136,34 @@ def compute_next(pom_path: pathlib.Path) -> tuple[str, str]:
             continue
         non_release_found = True
         if BREAKING_RE.search(msg):
-            bump = "major"
+            has_breaking = True
             break
         if FEAT_RE.search(subject):
-            bump = "minor"
+            has_feat = True
 
     if not non_release_found:
         return format_semver(base), "none"
 
     maj, mino, pat = base
-    if bump == "major":
-        nxt = (maj + 1, 0, 0)
-    elif bump == "minor":
-        nxt = (maj, mino + 1, 0)
+    if maj == 0:
+        # Pre-production (0.x): keep major at 0 until explicit production release tag (e.g. v1.0.0 / v2.0.0).
+        if has_breaking:
+            bump = "minor"
+            nxt = (0, mino + 1, 0)
+        else:
+            bump = "patch"
+            nxt = (0, mino, pat + 1)
     else:
-        nxt = (maj, mino, pat + 1)
+        # Post-production (>= 1.0.0): standard SemVer.
+        if has_breaking:
+            bump = "major"
+            nxt = (maj + 1, 0, 0)
+        elif has_feat:
+            bump = "minor"
+            nxt = (maj, mino + 1, 0)
+        else:
+            bump = "patch"
+            nxt = (maj, mino, pat + 1)
 
     while nxt in tags:
         nxt = (nxt[0], nxt[1], nxt[2] + 1)

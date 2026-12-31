@@ -47,13 +47,27 @@ init_repo "$TMP/minor"
 echo "// feat" >> "$TMP/minor/README.md"
 git -C "$TMP/minor" add . && git -C "$TMP/minor" commit -q -m "feat(ci): add pr manifest validator"
 out="$(cd "$TMP/minor" && python3 "$SCRIPT" --compute-only)"
-assert_eq "feat commit bumps minor" "next_version=0.2.0 bump=minor" "$out"
+assert_eq "0.x feat commit bumps patch (0.1.0 -> 0.1.1)" "next_version=0.1.1 bump=patch" "$out"
 
 init_repo "$TMP/major"
 echo "// break" >> "$TMP/major/README.md"
 git -C "$TMP/major" add . && git -C "$TMP/major" commit -q -m "feat!: drop legacy config key"
 out="$(cd "$TMP/major" && python3 "$SCRIPT" --compute-only)"
-assert_eq "feat! commit bumps major" "next_version=1.0.0 bump=major" "$out"
+assert_eq "0.x breaking commit bumps minor (0.1.0 -> 0.2.0)" "next_version=0.2.0 bump=minor" "$out"
+
+init_repo "$TMP/post-prod-minor"
+git -C "$TMP/post-prod-minor" tag v1.0.0
+echo "// feat" >> "$TMP/post-prod-minor/README.md"
+git -C "$TMP/post-prod-minor" add . && git -C "$TMP/post-prod-minor" commit -q -m "feat(api): add cursor filter"
+out="$(cd "$TMP/post-prod-minor" && python3 "$SCRIPT" --compute-only)"
+assert_eq "post-prod 1.0.0 feat bumps minor (1.1.0)" "next_version=1.1.0 bump=minor" "$out"
+
+init_repo "$TMP/post-prod-major"
+git -C "$TMP/post-prod-major" tag v1.0.0
+echo "// break" >> "$TMP/post-prod-major/README.md"
+git -C "$TMP/post-prod-major" add . && git -C "$TMP/post-prod-major" commit -q -m "feat!: break v1 response contract"
+out="$(cd "$TMP/post-prod-major" && python3 "$SCRIPT" --compute-only)"
+assert_eq "post-prod 1.0.0 breaking bumps major (2.0.0)" "next_version=2.0.0 bump=major" "$out"
 
 init_repo "$TMP/release-only"
 echo "// rel" >> "$TMP/release-only/README.md"

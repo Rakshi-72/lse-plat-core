@@ -231,21 +231,26 @@ jobs:
           base = max(tags | {pom_v}) if tags else pom_v
           rng = [f"v{'.'.join(map(str, max(tags)))}..HEAD"] if tags else []
           log = git("log", *rng, "--format=%s%n%b%n---END---")
-          bump, found = "patch", False
+          has_breaking, has_feat, found = False, False, False
           for msg in (c.strip() for c in log.split("---END---") if c.strip()):
               s = msg.splitlines()[0].strip()
               if s.lower().startswith("chore(release):") or "[skip release]" in msg.lower():
                   continue
               found = True
               if re.search(r"(^[a-z]+(\([^)]+\))?!:|BREAKING[ -]CHANGE:)", msg, re.M):
-                  bump = "major"; break
+                  has_breaking = True; break
               if re.search(r"^feat(\([^)]+\))?:", s):
-                  bump = "minor"
+                  has_feat = True
           if not found:
               nxt = base; bump = "none"
           else:
               maj, mino, pat = base
-              nxt = (maj + 1, 0, 0) if bump == "major" else (maj, mino + 1, 0) if bump == "minor" else (maj, mino, pat + 1)
+              if maj == 0:
+                  # Pre-production (0.x): normal -> 0.1.1, major/breaking -> 0.2.0
+                  bump, nxt = ("minor", (0, mino + 1, 0)) if has_breaking else ("patch", (0, mino, pat + 1))
+              else:
+                  # Post-production (>= 1.0.0): standard SemVer (breaking -> 2.0.0+)
+                  bump, nxt = ("major", (maj + 1, 0, 0)) if has_breaking else ("minor", (maj, mino + 1, 0)) if has_feat else ("patch", (maj, mino, pat + 1))
               while nxt in tags: nxt = (nxt[0], nxt[1], nxt[2] + 1)
           ver = ".".join(map(str, nxt))
           with open(os.environ["GITHUB_OUTPUT"], "a") as fh:

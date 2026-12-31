@@ -29,6 +29,11 @@ on:
         required: false
         type: string
         default: "25"
+      auto-release:
+        description: "Automatically bump SemVer, tag, push OCI image, and create a GitHub Release on every merge to main (Option B)"
+        required: false
+        type: boolean
+        default: true
     secrets:
       DEPLOY_REPO_TOKEN:
         description: "Optional PAT/App token with PR write access to Rakshi-72/lse-plat-deploy"
@@ -206,22 +211,109 @@ jobs:
           path: target/bom.json
           if-no-files-found: warn
 
-      - name: Stage 8 — Build & push immutable OCI image to GHCR (v* release tags)
-        if: startsWith(github.ref, 'refs/tags/v') && inputs.publish-image
+      - name: Stage 7d — Compute next SemVer on push to main (Option B)
+        id: semver
+        if: >-
+          inputs.auto-release &&
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          !contains(github.event.head_commit.message, '[skip release]') &&
+          !startsWith(github.event.head_commit.message, 'chore(release):')
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess
+          def git(*a): return subprocess.check_output(["git", *a], text=True).strip()
+          def pv(s): return tuple(map(int, s.split(".")))
+          txt = pathlib.Path("pom.xml").read_text()
+          stripped = re.sub(r"<parent\b.*?</parent>", "", txt, flags=re.S)
+          pom_v = pv(re.search(r"<version>\s*(\d+\.\d+\.\d+)\s*</version>", stripped).group(1))
+          tags = {pv(t[1:]) for t in git("tag", "--list", "v*").splitlines() if re.fullmatch(r"v\d+\.\d+\.\d+", t.strip())}
+          base = max(tags | {pom_v}) if tags else pom_v
+          rng = [f"v{'.'.join(map(str, max(tags)))}..HEAD"] if tags else []
+          log = git("log", *rng, "--format=%s%n%b%n---END---")
+          has_breaking, has_feat, found = False, False, False
+          for msg in (c.strip() for c in log.split("---END---") if c.strip()):
+              s = msg.splitlines()[0].strip()
+              if s.lower().startswith("chore(release):") or "[skip release]" in msg.lower():
+                  continue
+              found = True
+              if re.search(r"(^[a-z]+(\([^)]+\))?!:|BREAKING[ -]CHANGE:)", msg, re.M):
+                  has_breaking = True; break
+              if re.search(r"^feat(\([^)]+\))?:", s):
+                  has_feat = True
+          if not found:
+              nxt = base; bump = "none"
+          else:
+              maj, mino, pat = base
+              if maj == 0:
+                  # Pre-production (0.x): normal -> 0.1.1, major/breaking -> 0.2.0
+                  bump, nxt = ("minor", (0, mino + 1, 0)) if has_breaking else ("patch", (0, mino, pat + 1))
+              else:
+                  # Post-production (>= 1.0.0): standard SemVer (breaking -> 2.0.0+)
+                  bump, nxt = ("major", (maj + 1, 0, 0)) if has_breaking else ("minor", (maj, mino + 1, 0)) if has_feat else ("patch", (maj, mino, pat + 1))
+              while nxt in tags: nxt = (nxt[0], nxt[1], nxt[2] + 1)
+          ver = ".".join(map(str, nxt))
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"next_version={ver}\ntag=v{ver}\nbump={bump}\n")
+          print(f"Computed next_version={ver} bump={bump}")
+          PY
+
+      - name: Stage 7e — Bump pom.xml version (Option B)
+        if: steps.semver.outputs.bump != '' && steps.semver.outputs.bump != 'none'
+        env:
+          NEXT_VERSION: ${{ steps.semver.outputs.next_version }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          ver = os.environ["NEXT_VERSION"]
+          p = pathlib.Path("pom.xml")
+          txt = p.read_text()
+          pm = re.search(r"<parent\b.*?</parent>", txt, flags=re.S)
+          pe = pm.end() if pm else 0
+          sm = re.search(r"<(properties|dependencies|dependencyManagement|build|modules)\b", txt[pe:])
+          we = pe + sm.start() if sm else len(txt)
+          win, n = re.subn(r"(<version>\s*)[^<\s]+(\s*</version>)", rf"\g<1>{ver}\g<2>", txt[pe:we], count=1)
+          if n != 1: raise SystemExit("Could not locate project <version> in pom.xml")
+          p.write_text(txt[:pe] + win + txt[we:])
+          PY
+
+      - name: Stage 8 — Build & push immutable OCI image to GHCR (Option B merge or v* tag)
+        if: >-
+          ((steps.semver.outputs.bump != '' && steps.semver.outputs.bump != 'none') ||
+          (startsWith(github.ref, 'refs/tags/v') && !contains(github.event.head_commit.message, '[skip release]'))) &&
+          inputs.publish-image
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.semver.outputs.tag || github.ref_name }}
           QUARKUS_CONTAINER_IMAGE_PUSH: "true"
-          QUARKUS_CONTAINER_IMAGE_TAG: ${{ github.ref_name }}
+          QUARKUS_CONTAINER_IMAGE_TAG: ${{ steps.semver.outputs.tag || github.ref_name }}
           QUARKUS_CONTAINER_IMAGE_USERNAME: ${{ github.actor }}
           QUARKUS_CONTAINER_IMAGE_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           ./mvnw -B -DskipTests package -Dquarkus.container-image.build=true
-          echo "Published ghcr.io/rakshi-72/${SVC_NAME}:${GITHUB_REF_NAME}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published ghcr.io/rakshi-72/${SVC_NAME}:${RELEASE_TAG}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stage 8b — Commit bumped pom.xml & push release tag (Option B)
+        if: steps.semver.outputs.bump != '' && steps.semver.outputs.bump != 'none'
+        env:
+          RELEASE_TAG: ${{ steps.semver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pom.xml
+          git commit -m "chore(release): ${RELEASE_TAG} [skip release]"
+          git tag -a "$RELEASE_TAG" -m "Release ${RELEASE_TAG}"
+          git push origin HEAD:main
+          git push origin "refs/tags/${RELEASE_TAG}"
 
       - name: Stage 9 — Note GitOps digest-bump hook for lse-plat-deploy
-        if: startsWith(github.ref, 'refs/tags/v') && inputs.publish-image
+        if: >-
+          ((steps.semver.outputs.bump != '' && steps.semver.outputs.bump != 'none') ||
+          startsWith(github.ref, 'refs/tags/v')) &&
+          inputs.publish-image
         env:
           HAS_DEPLOY_TOKEN: ${{ secrets.DEPLOY_REPO_TOKEN != '' }}
         run: |
@@ -231,18 +323,21 @@ jobs:
           fi
           echo "Automated digest-bump PR target: Rakshi-72/lse-plat-deploy apps/lse/${SVC_COMPONENT}/${SVC_NAME}/dev.yaml"
 
-      - name: Stage 10 — Attach catalog & contract assets to GitHub Release (v* tags)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Stage 10 — Attach catalog & contract assets to GitHub Release (Option B merge or v* tag)
+        if: >-
+          (steps.semver.outputs.bump != '' && steps.semver.outputs.bump != 'none') ||
+          (startsWith(github.ref, 'refs/tags/v') && !contains(github.event.head_commit.message, '[skip release]'))
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.semver.outputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           assets=(catalog-info.yaml)
           [ -f docs/api/openapi.yaml ] && assets+=(docs/api/openapi.yaml)
           [ -f docs/api/openapi.json ] && assets+=(docs/api/openapi.json)
           [ -f target/bom.json ] && assets+=(target/bom.json)
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --generate-notes
+            gh release create "$RELEASE_TAG" "${assets[@]}" --generate-notes --title "$RELEASE_TAG"
           fi

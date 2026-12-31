@@ -1,0 +1,4 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["local>Rakshi-72/lse-plat-core//renovate/default.json"]
+}

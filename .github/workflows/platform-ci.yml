@@ -60,4 +60,6 @@ jobs:
           cache: maven
 
       - name: Deploy immutable platform artifacts to GitHub Packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./mvnw -B -pl lse-bom,lse-parent -DskipTests deploy

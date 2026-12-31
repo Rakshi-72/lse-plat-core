@@ -39,7 +39,7 @@
         <maven-wrapper-plugin.version>3.3.4</maven-wrapper-plugin.version>
         <spotless-maven-plugin.version>3.11.0</spotless-maven-plugin.version>
         <google-java-format.version>2.0.0</google-java-format.version>
-        <jacoco-maven-plugin.version>0.8.15</jacoco-maven-plugin.version>
+        <jacoco-maven-plugin.version>0.8.16</jacoco-maven-plugin.version>
         <cyclonedx-maven-plugin.version>2.9.3</cyclonedx-maven-plugin.version>
 
         <!-- Central Quarkus Jib container defaults (no hand-written Dockerfiles in ms repos) -->

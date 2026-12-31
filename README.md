@@ -2,7 +2,7 @@
 
 Central platform engineering repository for **LetsScheduleEventz** (`lse`), per `ADR-002` and `ADR-006`.
 
-## Modules (`v0.1.0`)
+## Modules (`v0.1.4`)
 
 | Artifact | Purpose |
 |---|---|

@@ -12,7 +12,7 @@
 # Risk-Profile: low | medium | high | critical
 # Rollback-Strategy: <required for medium/high/critical>
 # Tradeoff-Justification: <required for high/critical, breaking changes, or waived verification>
-# Verification: status=passed|waived|not_applicable evidence=<cmd-or-url> reviewer=@handle
+# Verification (optional on Java repos, mandatory on lse-plat-deploy): status=passed|waived|not_applicable evidence=<cmd-or-url> reviewer=@handle
 # Runtime-Config: <optional non-secret keys changed, or omit>
 # Feature-Flags: <optional lse.<component>.<flag-name> changes, or omit>
 # Work-Items: LSE-000

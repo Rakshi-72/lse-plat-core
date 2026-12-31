@@ -46,8 +46,8 @@ risk_profile:
 # breaking_changes is true, or verification.status is waived
 tradeoff_justification: ""
 
-# Mandatory: QA / verification sign-off
-# Allowed status: pending (draft PRs only) | passed | waived | not_applicable
+# Optional for Java/service/library repos; MANDATORY for deployment repo (lse-plat-deploy)
+# Allowed status: pending (drafts; non-draft only when optional) | passed | waived | not_applicable
 verification:
   status: pending
   evidence: ""        # Required for passed/not_applicable (e.g. CI run URL or test command)

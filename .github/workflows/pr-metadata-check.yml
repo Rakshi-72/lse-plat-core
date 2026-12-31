@@ -8,6 +8,11 @@ on:
         required: false
         type: string
         default: "v0.2.0"
+      require-qa-signoff:
+        description: "Set true on deployment repo (lse-plat-deploy) to make QA sign-off mandatory; keep false on Java/service repos"
+        required: false
+        type: boolean
+        default: false
     secrets:
       PLAT_CORE_READ_TOKEN:
         description: "Optional read token for cloning private Rakshi-72/lse-plat-core from another repo"
@@ -36,10 +41,14 @@ jobs:
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           IS_DRAFT: ${{ github.event.pull_request.draft }}
+          REQUIRE_QA: ${{ inputs.require-qa-signoff }}
         run: |
           set -euo pipefail
           args=(--env PR_BODY)
           if [ "$IS_DRAFT" = "true" ]; then
             args+=(--draft)
+          fi
+          if [ "$REQUIRE_QA" = "true" ]; then
+            args+=(--require-qa-signoff)
           fi
           ruby .lse-plat-core/scripts/ci/validate-pr-metadata.rb "${args[@]}"

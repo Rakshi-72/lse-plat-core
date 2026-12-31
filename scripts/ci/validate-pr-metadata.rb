@@ -112,11 +112,12 @@ rescue Date::Error
   nil
 end
 
-options = { draft: false }
+options = { draft: false, require_qa_signoff: false }
 OptionParser.new do |opts|
   opts.on("--file PATH", "Read PR body from file") { |v| options[:file] = v }
   opts.on("--env VAR", "Read PR body from environment variable") { |v| options[:env] = v }
   opts.on("--draft", "Allow verification.status: pending for draft PRs") { options[:draft] = true }
+  opts.on("--require-qa-signoff", "Make verification/QA sign-off mandatory (use on deployment repo lse-plat-deploy)") { options[:require_qa_signoff] = true }
 end.parse!
 
 body =
@@ -223,10 +224,16 @@ else
   check_text(errors, "risk_profile.rollback_strategy", risk["rollback_strategy"], min_len: 10, required: needs_plan)
 end
 
-# 8. verification (mandatory object)
+# 8. verification / QA sign-off (mandatory on deployment repo via --require-qa-signoff; optional on Java/service repos)
 verif = data["verification"]
 verif_status = nil
-if !verif.is_a?(Hash)
+if verif.nil?
+  if options[:require_qa_signoff]
+    errors << "verification: required mapping with status, evidence, reviewer, waiver_reason when --require-qa-signoff is enabled"
+  else
+    warnings << "verification omitted (optional for Java/service repos; mandatory for lse-plat-deploy)."
+  end
+elsif !verif.is_a?(Hash)
   errors << "verification: must be a mapping with status, evidence, reviewer, waiver_reason"
 else
   check_allowed_keys(errors, "verification", verif, %w[status evidence reviewer waiver_reason])
@@ -239,8 +246,10 @@ else
   when "pending"
     if options[:draft]
       warnings << "verification.status is 'pending' (allowed while PR is draft)."
+    elsif options[:require_qa_signoff]
+      errors << "verification.status: 'pending' is only allowed on draft PRs when --require-qa-signoff is enabled; set passed, not_applicable, or waived"
     else
-      errors << "verification.status: 'pending' is only allowed on draft PRs; set passed, not_applicable, or waived"
+      warnings << "verification.status is 'pending' (optional for Java/service repos; mandatory for lse-plat-deploy)."
     end
   when "passed"
     check_text(errors, "verification.evidence", verif["evidence"], min_len: 10, required: true)

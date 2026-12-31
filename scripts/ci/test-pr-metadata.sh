@@ -133,11 +133,19 @@ verification:
 ```
 <!-- lse-change-manifest:end -->
 EOF
-expect_pass "draft PR with verification.status=pending" "$TMP/valid-draft.md" --draft
+expect_pass "draft PR with verification.status=pending (deploy mode)" "$TMP/valid-draft.md" --draft --require-qa-signoff
+expect_pass "non-draft Java PR with verification.status=pending (default optional)" "$TMP/valid-draft.md"
+
+sed '/^verification:/,/^  status:/d' "$TMP/valid-draft.md" >"$TMP/no-verif.md"
+expect_pass "non-draft Java PR omitting verification block (default optional)" "$TMP/no-verif.md"
 
 echo "=== 3. Negative cases ==="
 expect_fail "raw unfilled PR template rejected" "placeholder" templates/pull_request_template.md
-expect_fail "non-draft PR with pending verification rejected" "only allowed on draft PRs" "$TMP/valid-draft.md"
+expect_fail "deploy PR with pending verification rejected" "only allowed on draft PRs" "$TMP/valid-draft.md" --require-qa-signoff
+expect_fail "deploy PR omitting verification block rejected" "required mapping" "$TMP/no-verif.md" --require-qa-signoff
+sed 's/status: pending/status: passed/' "$TMP/valid-draft.md" >"$TMP/passed-incomplete.md"
+expect_fail "deploy PR with passed missing evidence/reviewer rejected" "verification.evidence" "$TMP/passed-incomplete.md" --require-qa-signoff
+expect_fail "Java PR claiming passed without evidence/reviewer still rejected" "verification.evidence" "$TMP/passed-incomplete.md"
 
 echo "No manifest here" >"$TMP/missing.md"
 expect_fail "missing manifest markers rejected" "Missing <!-- lse-change-manifest:start -->" "$TMP/missing.md"

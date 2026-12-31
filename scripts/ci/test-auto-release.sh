@@ -13,6 +13,16 @@ init_repo() {
   cp "$ROOT/lse-bom/pom.xml" "$dir/lse-bom/pom.xml"
   cp "$ROOT/lse-parent/pom.xml" "$dir/lse-parent/pom.xml"
   cp "$ROOT/tests/lombok-ban-fixture/pom.xml" "$dir/tests/lombok-ban-fixture/pom.xml"
+  # Normalize copied POMs to 0.1.0 so tests stay valid after Option B bumps live repo versions.
+  (
+    cd "$dir"
+    python3 "$SCRIPT" --apply 0.1.0 \
+      --pom-file pom.xml \
+      --pom-file lse-bom/pom.xml \
+      --pom-file lse-parent/pom.xml \
+      --prop-file lse-parent/pom.xml:lse.bom.version \
+      --parent-pom-file tests/lombok-ban-fixture/pom.xml >/dev/null
+  )
   git -C "$dir" init -q
   git -C "$dir" config user.email "ci@lse.local"
   git -C "$dir" config user.name "LSE CI"

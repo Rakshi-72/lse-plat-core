@@ -50,7 +50,7 @@ echo "=== 2. Tag-pin lint (positive @v0.1.4 & negative @main) ==="
 check_tag_pin examples/caller-quarkus-service.yml
 echo "  PASS: @v0.1.4 caller accepted."
 
-sed 's/@v0.1.0/@main/' examples/caller-quarkus-service.yml > "$TMP/bad-caller.yml"
+sed 's/@v0.1.4/@main/' examples/caller-quarkus-service.yml > "$TMP/bad-caller.yml"
 if check_tag_pin "$TMP/bad-caller.yml"; then
   echo "  FAIL: @main caller should have been rejected!" >&2
   exit 1

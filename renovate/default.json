@@ -40,11 +40,29 @@
       "matchManagers": ["custom.regex"],
       "matchUpdateTypes": ["patch", "minor"],
       "automerge": true,
-      "automergeType": "pr"
+      "automergeType": "pr",
+      "platformAutomerge": false
     },
     {
       "description": "Hold major reusable workflow tag bumps for human review",
       "matchManagers": ["custom.regex"],
+      "matchUpdateTypes": ["major"],
+      "automerge": false,
+      "addLabels": ["major-upgrade"]
+    },
+    {
+      "description": "Group and auto-merge patch/minor GitHub Actions updates when CI passes",
+      "groupName": "github-actions",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": false
+    },
+    {
+      "description": "Hold major GitHub Actions upgrades for human review",
+      "groupName": "github-actions-major",
+      "matchManagers": ["github-actions"],
       "matchUpdateTypes": ["major"],
       "automerge": false,
       "addLabels": ["major-upgrade"]

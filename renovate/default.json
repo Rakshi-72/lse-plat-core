@@ -6,6 +6,24 @@
   "prConcurrentLimit": 3,
   "packageRules": [
     {
+      "description": "Use Google's Maven Central mirror to avoid repo.maven.apache.org HTTP 429 rate limits on shared runners",
+      "matchDatasources": ["maven"],
+      "registryUrls": [
+        "https://maven-central.storage-download.googleapis.com/maven2/"
+      ]
+    },
+    {
+      "description": "Look up internal LSE platform BOM/parent from GitHub Packages (downstream repos; disabled inside lse-plat-core)",
+      "matchDatasources": ["maven"],
+      "matchPackageNames": [
+        "com.lse:lse-bom",
+        "com.lse:lse-service-parent"
+      ],
+      "registryUrls": [
+        "https://maven.pkg.github.com/Rakshi-72/lse-plat-core"
+      ]
+    },
+    {
       "description": "Group LSE platform BOM/libs, Quarkus platform, and Maven Wrapper into one PR per repo",
       "groupName": "lse-platform-and-quarkus",
       "matchPackagePatterns": [

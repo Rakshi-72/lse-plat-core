@@ -1,4 +1,16 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["local>Rakshi-72/lse-plat-core//renovate/default.json"]
+  "extends": ["local>Rakshi-72/lse-plat-core//renovate/default.json"],
+  "packageRules": [
+    {
+      "description": "Skip internal reactor modules in lse-plat-core; Option B bump-version.py updates them in lockstep",
+      "matchDatasources": ["maven"],
+      "matchPackageNames": [
+        "com.lse:lse-bom",
+        "com.lse:lse-service-parent",
+        "com.lse:lse-plat-parent"
+      ],
+      "enabled": false
+    }
+  ]
 }

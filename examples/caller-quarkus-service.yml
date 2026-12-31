@@ -1,0 +1,15 @@
+name: Service CI
+on:
+  pull_request: { branches: [main] }
+  push: { branches: [main], tags: ["v*"] }
+permissions: { contents: write, packages: write, pull-requests: read }
+jobs:
+  ci:
+    uses: Rakshi-72/lse-plat-core/.github/workflows/quarkus-service.yml@v0.1.0
+    with:
+      service-name: lse-ms-edsoa-core-inventory-service
+      component: commerce
+      layer: core
+      arch: edsoa
+      publish-image: true
+    secrets: inherit

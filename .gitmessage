@@ -1,0 +1,18 @@
+<type>(<scope>): <executive summary in imperative mood (<= 72 chars)>
+
+# Motivation (why this change is needed):
+#
+
+# Implementation-Notes (how it is implemented):
+#
+
+# Behavioral-Impact (side effects, compatibility, migrations):
+#
+
+# Risk-Profile: low | medium | high | critical
+# Rollback-Strategy: <required for medium/high/critical>
+# Tradeoff-Justification: <required for high/critical, breaking changes, or waived verification>
+# Verification (optional on Java repos, mandatory on lse-plat-deploy): status=passed|waived|not_applicable evidence=<cmd-or-url> reviewer=@handle
+# Runtime-Config: <optional non-secret keys changed, or omit>
+# Feature-Flags: <optional lse.<component>.<flag-name> changes, or omit>
+# Work-Items: LSE-000

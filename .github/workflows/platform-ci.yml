@@ -41,6 +41,9 @@ jobs:
           }
           echo "Verified: Lombok dependency rejected by maven-enforcer-plugin."
 
+      - name: Verify reusable CI workflows, Renovate preset & negative lint checks (LSE-19)
+        run: bash scripts/ci/test-lse-19.sh
+
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: verify
@@ -55,11 +58,13 @@ jobs:
           distribution: temurin
           java-version: "25"
           server-id: github
-          server-username: ${{ github.actor }}
-          server-password: ${{ secrets.GITHUB_TOKEN }}
+          # setup-java expects env var NAMES (not literal values) for Maven settings.xml
+          server-username: GITHUB_ACTOR
+          server-password: GITHUB_TOKEN
           cache: maven
 
       - name: Deploy immutable platform artifacts to GitHub Packages
         env:
+          GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./mvnw -B -pl lse-bom,lse-parent -DskipTests deploy

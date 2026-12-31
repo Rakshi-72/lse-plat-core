@@ -1,0 +1,96 @@
+name: Reusable Library & SDK Release CI
+
+on:
+  workflow_call:
+    inputs:
+      artifact-name:
+        description: "Repository/library slug (e.g. lse-lib-core-platform-base or lse-sdk-client)"
+        required: true
+        type: string
+      java-version:
+        description: "Java LTS version"
+        required: false
+        type: string
+        default: "25"
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  verify-and-release:
+    runs-on: ubuntu-latest
+    env:
+      LIB_NAME: ${{ inputs.artifact-name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Tag-pin lint (require @vX.Y.Z, forbid @main/@master)
+        run: |
+          set -euo pipefail
+          fail=0
+          for wf in .github/workflows/*.yml .github/workflows/*.yaml; do
+            [ -f "$wf" ] || continue
+            while IFS= read -r line; do
+              ref="${line##*@}"
+              ref="$(echo "$ref" | tr -d '[:space:]"'"'"'')"
+              if [[ "$line" != *"@"* ]] || [[ ! "$ref" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                echo "::error file=$wf::Reusable workflow reference must pin @vX.Y.Z: $line"
+                fail=1
+              fi
+            done < <(grep -E 'uses:[[:space:]]*Rakshi-72/lse-plat-core/\.github/workflows/' "$wf" || true)
+          done
+          [ "$fail" -eq 0 ]
+
+      - name: Validate ADR-001 library/SDK slug & catalog-info.yaml
+        run: |
+          python3 - <<'PY'
+          import os, re, sys, pathlib
+          name = os.environ["LIB_NAME"]
+          if not re.fullmatch(r"lse-(lib-(core|system)-[a-z0-9-]+|sdk-[a-z0-9-]+)", name):
+              sys.exit(f"::error::Invalid ADR-001 library/SDK slug: {name}")
+          p = pathlib.Path("catalog-info.yaml")
+          if not p.is_file():
+              sys.exit("::error::Missing required catalog-info.yaml")
+          if not re.search(rf"^\s*name:\s*{re.escape(name)}\s*$", p.read_text(), re.M):
+              sys.exit(f"::error::catalog-info.yaml metadata.name must equal {name}")
+          print("Library/SDK slug & catalog check passed.")
+          PY
+
+      - name: Set up Java ${{ inputs.java-version }} (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+          server-id: github
+          # setup-java expects env var NAMES (not literal values) for Maven settings.xml
+          server-username: GITHUB_ACTOR
+          server-password: GITHUB_TOKEN
+          cache: maven
+
+      - name: Maven verify (Spotless, Enforcer/no-Lombok, unit, JaCoCo, Testcontainers)
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./mvnw -B verify
+
+      - name: Secret scan (Gitleaks OSS)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload CycloneDX SBOM artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sbom-${{ inputs.artifact-name }}
+          path: "**/target/bom.json"
+          if-no-files-found: warn
+
+      - name: Deploy immutable artifact to GitHub Packages (v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./mvnw -B -DskipTests deploy

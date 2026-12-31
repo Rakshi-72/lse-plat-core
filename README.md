@@ -11,9 +11,16 @@ Central platform engineering repository for **LetsScheduleEventz** (`lse`), per 
 
 > Note: `pom.xml` (`com.lse:lse-plat-parent`) is strictly a local reactor aggregator; consumers depend on `lse-bom` or inherit `lse-service-parent` directly.
 
+## Reusable CI & Renovate (`LSE-19`)
+
+- [`.github/workflows/quarkus-service.yml`](.github/workflows/quarkus-service.yml) — 10-stage reusable `workflow_call` CI/CD for all `ms` repos (tag-pin lint, `ADR-001` slug & `catalog-info.yaml` check, `./mvnw -B verify`, `oasdiff`, JSON Schema check, `git diff --exit-code` on generated OpenAPI/`*.mmd`, Gitleaks + Trivy OSS, CycloneDX SBOM, GHCR Jib push, GitOps digest-bump hook, release assets)
+- [`.github/workflows/lib-release.yml`](.github/workflows/lib-release.yml) — reusable CI & GitHub Packages release workflow for `lse-lib-*-base` & `lse-sdk-client`
+- [`renovate/default.json`](renovate/default.json) — shared Renovate preset (groups `com.lse:*`, Quarkus & wrapper; auto-merges patch/minor; holds major; blocks Lombok; regex updater for `@vX.Y.Z` workflow pins)
+- [`examples/caller-quarkus-service.yml`](examples/caller-quarkus-service.yml) — 14-line sample caller pinned to `@v0.1.0`
+- [`scripts/fleet-bump.md`](scripts/fleet-bump.md) — `multi-gitter` runbook for rare fleet-wide edits
+
 ## Upcoming modules in this repo
 
-- `.github/workflows/` & `renovate/` — reusable CI workflows and Renovate preset (`LSE-19`)
 - `portal/` — `catalog-info.yaml` aggregator, boundary check & Portal generator (`LSE-23`)
 
 ## Verification

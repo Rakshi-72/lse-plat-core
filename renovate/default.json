@@ -1,0 +1,66 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Shared Renovate preset for LetsScheduleEventz (lse) repositories (LSE-19, ADR-006).",
+  "extends": ["config:recommended", ":semanticCommits"],
+  "labels": ["dependencies"],
+  "prConcurrentLimit": 3,
+  "packageRules": [
+    {
+      "description": "Group LSE platform BOM/libs, Quarkus platform, and Maven Wrapper into one PR per repo",
+      "groupName": "lse-platform-and-quarkus",
+      "matchPackagePatterns": [
+        "^com\\.lse:",
+        "^io\\.quarkus\\.platform:",
+        "^org\\.apache\\.maven\\.wrapper:"
+      ],
+      "matchUpdateTypes": ["patch", "minor"],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": false
+    },
+    {
+      "description": "Hold major platform/framework upgrades (e.g., Quarkus 3.40 -> 4.0) for human review",
+      "groupName": "lse-platform-major",
+      "matchPackagePatterns": [
+        "^com\\.lse:",
+        "^io\\.quarkus\\.platform:",
+        "^org\\.apache\\.maven\\.wrapper:"
+      ],
+      "matchUpdateTypes": ["major"],
+      "automerge": false,
+      "addLabels": ["major-upgrade"]
+    },
+    {
+      "description": "Never propose Lombok (banned by ADR-006 / maven-enforcer-plugin)",
+      "matchPackageNames": ["org.projectlombok:lombok"],
+      "enabled": false
+    },
+    {
+      "description": "Auto-merge patch and minor updates for reusable lse-plat-core workflows when CI passes",
+      "matchManagers": ["custom.regex"],
+      "matchUpdateTypes": ["patch", "minor"],
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
+      "description": "Hold major reusable workflow tag bumps for human review",
+      "matchManagers": ["custom.regex"],
+      "matchUpdateTypes": ["major"],
+      "automerge": false,
+      "addLabels": ["major-upgrade"]
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "Bump SemVer tag pins on Rakshi-72/lse-plat-core reusable GitHub Actions workflows",
+      "customType": "regex",
+      "fileMatch": ["^\\.github/workflows/.*\\.ya?ml$"],
+      "matchStrings": [
+        "uses:\\s*Rakshi-72/lse-plat-core/\\.github/workflows/[^@\\s]+@(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "Rakshi-72/lse-plat-core",
+      "versioningTemplate": "semver"
+    }
+  ]
+}

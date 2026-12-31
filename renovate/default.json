@@ -20,7 +20,21 @@
         "com.lse:lse-service-parent"
       ],
       "registryUrls": [
-        "https://maven.pkg.github.com/Rakshi-72/lse-plat-core"
+        "https://maven.pkg.github.com/rakshi-72/lse-plat-core"
+      ]
+    },
+    {
+      "description": "Look up internal LSE core-library artifacts from GitHub Packages",
+      "matchDatasources": ["maven"],
+      "matchPackageNames": [
+        "com.lse:lse-lib-core-platform-base",
+        "com.lse:lse-core-kernel",
+        "com.lse:lse-core-quarkus",
+        "com.lse:lse-core-messaging",
+        "com.lse:lse-core-testkit"
+      ],
+      "registryUrls": [
+        "https://maven.pkg.github.com/rakshi-72/lse-lib-core-platform-base"
       ]
     },
     {

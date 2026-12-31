@@ -18,6 +18,7 @@ Central platform engineering repository for **LetsScheduleEventz** (`lse`), per 
 - [`renovate/default.json`](renovate/default.json) — shared Renovate preset (groups `com.lse:*`, Quarkus & wrapper; auto-merges patch/minor; holds major; blocks Lombok; regex updater for `@vX.Y.Z` workflow pins)
 - [`examples/caller-quarkus-service.yml`](examples/caller-quarkus-service.yml) — 14-line sample caller pinned to `@v0.1.0`
 - [`scripts/fleet-bump.md`](scripts/fleet-bump.md) — `multi-gitter` runbook for rare fleet-wide edits
+- [`templates/pull_request_template.md`](templates/pull_request_template.md) & [`templates/gitmessage`](templates/gitmessage) — canonical structured YAML PR description & commit-message templates (validated by [`scripts/ci/validate-pr-metadata.rb`](scripts/ci/validate-pr-metadata.rb) and reusable [`.github/workflows/pr-metadata-check.yml`](.github/workflows/pr-metadata-check.yml); see `ADR-008` in `lse-app-core`)
 
 ## Upcoming modules in this repo
 

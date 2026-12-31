@@ -1,0 +1,45 @@
+name: Reusable PR Change Manifest Check
+
+on:
+  workflow_call:
+    inputs:
+      validator-ref:
+        description: "Git ref in Rakshi-72/lse-plat-core supplying validate-pr-metadata.rb"
+        required: false
+        type: string
+        default: "v0.2.0"
+    secrets:
+      PLAT_CORE_READ_TOKEN:
+        description: "Optional read token for cloning private Rakshi-72/lse-plat-core from another repo"
+        required: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  validate-pr-manifest:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout platform validator from lse-plat-core
+        uses: actions/checkout@v4
+        with:
+          repository: Rakshi-72/lse-plat-core
+          ref: ${{ inputs.validator-ref }}
+          token: ${{ secrets.PLAT_CORE_READ_TOKEN || github.token }}
+          path: .lse-plat-core
+          sparse-checkout: |
+            scripts/ci/validate-pr-metadata.rb
+
+      - name: Validate PR YAML change manifest
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          set -euo pipefail
+          args=(--env PR_BODY)
+          if [ "$IS_DRAFT" = "true" ]; then
+            args+=(--draft)
+          fi
+          ruby .lse-plat-core/scripts/ci/validate-pr-metadata.rb "${args[@]}"

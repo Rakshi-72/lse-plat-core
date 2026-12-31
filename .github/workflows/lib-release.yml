@@ -18,7 +18,7 @@ on:
         type: boolean
         default: true
       version-properties:
-        description: "Optional comma-separated root pom.xml property names to bump alongside the project version (module properties in dependencyManagement are also auto-detected)"
+        description: "Optional comma-separated root pom.xml property names to bump alongside the project version (prefer ${project.version} in dependencyManagement where possible)"
         required: false
         type: string
         default: ""
@@ -158,217 +158,29 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import os, pathlib, re
-          import xml.etree.ElementTree as ET
-
-          ver = os.environ["NEXT_VERSION"]
-          extra_props = [p.strip() for p in os.environ.get("EXTRA_VERSION_PROPS", "").split(",") if p.strip()]
-
-          def local(tag):
-              return tag.split("}", 1)[1] if "}" in tag else tag
-
-          def child(elem, name):
-              for c in elem:
-                  if local(c.tag) == name:
-                      return c
-              return None
-
-          def children(elem, name):
-              return [c for c in elem if local(c.tag) == name]
-
-          def text_of(elem, name):
-              c = child(elem, name)
-              return c.text.strip() if c is not None and c.text and c.text.strip() else None
-
-          def parse_pom(path):
-              tree = ET.parse(path)
-              root = tree.getroot()
-              parent_el = child(root, "parent")
-              parent_gid = text_of(parent_el, "groupId") if parent_el is not None else None
-              parent_aid = text_of(parent_el, "artifactId") if parent_el is not None else None
-              parent_ver = text_of(parent_el, "version") if parent_el is not None else None
-              own_gid = text_of(root, "groupId")
-              own_aid = text_of(root, "artifactId")
-              own_ver = text_of(root, "version")
-              modules = []
-              for mods_el in children(root, "modules"):
-                  for mod_el in children(mods_el, "module"):
-                      if mod_el.text and mod_el.text.strip():
-                          modules.append(mod_el.text.strip())
-              props = {}
-              props_el = child(root, "properties")
-              if props_el is not None:
-                  for p in props_el:
-                      if p.text is not None:
-                          props[local(p.tag)] = p.text.strip()
-              dm_deps = []
-              dm_el = child(root, "dependencyManagement")
-              if dm_el is not None:
-                  deps_el = child(dm_el, "dependencies")
-                  if deps_el is not None:
-                      for dep in children(deps_el, "dependency"):
-                          dg = text_of(dep, "groupId")
-                          da = text_of(dep, "artifactId")
-                          dv = text_of(dep, "version")
-                          if dg and da and dv:
-                              dm_deps.append((dg, da, dv))
-              return {
-                  "path": path,
-                  "parent_gid": parent_gid,
-                  "parent_aid": parent_aid,
-                  "parent_ver": parent_ver,
-                  "own_gid": own_gid,
-                  "gid": own_gid or parent_gid,
-                  "aid": own_aid,
-                  "own_ver": own_ver,
-                  "ver": own_ver or parent_ver,
-                  "modules": modules,
-                  "props": props,
-                  "dm_deps": dm_deps,
-              }
-
-          def mask_spans(txt, pattern):
-              # Replace matched spans with same-length spaces so byte offsets match original text.
-              return re.sub(pattern, lambda m: " " * (m.end() - m.start()), txt, flags=re.S)
-
-          def replace_parent_version(txt, expected_gid, expected_aid, expected_old_ver, new_ver):
-              masked = mask_spans(txt, r"<!--.*?-->")
-              pm = re.search(r"<parent\b.*?</parent>", masked, flags=re.S)
-              if not pm:
-                  return txt, False
-              block = txt[pm.start():pm.end()]
-              block_masked = mask_spans(block, r"<!--.*?-->")
-              gm = re.search(r"<groupId>\s*([^<\s]+)\s*</groupId>", block_masked)
-              am = re.search(r"<artifactId>\s*([^<\s]+)\s*</artifactId>", block_masked)
-              vm = re.search(r"(<version>\s*)([^<\s]+)(\s*</version>)", block_masked)
-              if not gm or not am or not vm:
-                  return txt, False
-              if gm.group(1) != expected_gid or am.group(1) != expected_aid or vm.group(2) != expected_old_ver:
-                  return txt, False
-              updated_block = block[:vm.start()] + f"{vm.group(1)}{new_ver}{vm.group(3)}" + block[vm.end():]
-              return txt[:pm.start()] + updated_block + txt[pm.end():], True
-
-          def replace_own_version(txt, expected_old_ver, new_ver):
-              masked = mask_spans(txt, r"<!--.*?-->")
-              pm = re.search(r"<parent\b.*?</parent>", masked, flags=re.S)
-              pe = pm.end() if pm else 0
-              sm = re.search(r"<(properties|dependencies|dependencyManagement|build|modules|profiles)\b", masked[pe:])
-              we = pe + sm.start() if sm else len(txt)
-              win_masked = masked[pe:we]
-              vm = re.search(r"(<version>\s*)([^<\s]+)(\s*</version>)", win_masked)
-              if not vm or vm.group(2) != expected_old_ver:
-                  return txt, False
-              return txt[:pe + vm.start()] + f"{vm.group(1)}{new_ver}{vm.group(3)}" + txt[pe + vm.end():], True
-
-          def replace_top_level_property(txt, prop, new_ver):
-              # Mask XML comments and <profiles> so detection and replacement hit the exact top-level <properties>.
-              masked = mask_spans(txt, r"<!--.*?-->")
-              masked = mask_spans(masked, r"<profiles\b.*?</profiles>")
-              pm = re.search(r"<properties\b[^>]*>(.*?)</properties>", masked, flags=re.S)
-              if not pm:
-                  raise SystemExit(f"Top-level <properties> block not found while updating <{prop}>")
-              inner_start, inner_end = pm.start(1), pm.end(1)
-              inner_masked = masked[inner_start:inner_end]
-              vm = re.search(rf"(<{re.escape(prop)}>\s*)([^<\s]+)(\s*</{re.escape(prop)}>)", inner_masked)
-              if not vm:
-                  raise SystemExit(f"Property <{prop}> not found in top-level <properties>")
-              abs_start = inner_start + vm.start()
-              abs_end = inner_start + vm.end()
-              return txt[:abs_start] + f"{vm.group(1)}{new_ver}{vm.group(3)}" + txt[abs_end:]
-
-          root_path = pathlib.Path("pom.xml")
-          root_info = parse_pom(root_path)
-          old_ver = root_info["own_ver"]
-          if not root_info["gid"] or not root_info["aid"] or not old_ver:
-              raise SystemExit("Root pom.xml must declare effective groupId, artifactId, and explicit version outside <parent>")
-
-          # Discover all active (non-commented) reactor modules recursively.
-          infos = [root_info]
-          seen = {root_path.resolve()}
-          queue = [pathlib.Path(m) for m in root_info["modules"]]
-          while queue:
-              mod_dir = queue.pop(0)
-              mod_pom = mod_dir / "pom.xml"
-              if not mod_pom.is_file():
-                  raise SystemExit(f"Declared module POM not found: {mod_pom}")
-              if mod_pom.resolve() in seen:
-                  continue
-              seen.add(mod_pom.resolve())
-              info = parse_pom(mod_pom)
-              infos.append(info)
-              queue.extend(mod_dir / sub for sub in info["modules"])
-
-          # Build reactor coordinate map only for modules actually bumped from old_ver -> ver.
-          reactor_targets = {}
-          for info in infos:
-              if info["gid"] and info["aid"] and info["ver"] == old_ver:
-                  # Only bump parent refs if parent itself is in reactor or this is the root.
-                  reactor_targets[(info["gid"], info["aid"])] = old_ver
-
-          # Auto-detect top-level <properties> referenced in <dependencyManagement> by full reactor coordinates.
-          dm_props = set()
-          for dg, da, dv in root_info["dm_deps"]:
-              m = re.fullmatch(r"\$\{([^}]+)\}", dv)
-              if m and (dg, da) in reactor_targets:
-                  dm_props.add(m.group(1))
-          props_to_bump = sorted(
-              set(extra_props) | {p for p in dm_props if root_info["props"].get(p) == old_ver}
-          )
-
-          # Check if a module inherits its version from a reactor parent that is NOT being bumped.
-          changed = True
-          while changed:
-              changed = False
-              for info in infos:
-                  key = (info["gid"], info["aid"])
-                  if key not in reactor_targets:
-                      continue
-                  if info["own_ver"] is None:
-                      parent_key = (info["parent_gid"], info["parent_aid"])
-                      if parent_key not in reactor_targets:
-                          del reactor_targets[key]
-                          changed = True
-
-          touched = []
-          root_txt = root_path.read_text()
-          updated_root, _ = replace_own_version(root_txt, old_ver, ver)
-          for prop in props_to_bump:
-              updated_root = replace_top_level_property(updated_root, prop, ver)
-          if updated_root != root_txt:
-              root_path.write_text(updated_root)
-              touched.append(str(root_path))
-          elif str(root_path) not in touched:
-              # Explicitly confirm root matched old_ver -> ver even if unusual
-              raise SystemExit(f"Root pom.xml version did not change from {old_ver} to {ver}")
-          print(f"Updated {root_path}: {old_ver} -> {ver} (props={props_to_bump})")
-
-          for info in infos[1:]:
-              mod_pom = info["path"]
-              mod_txt = mod_pom.read_text()
-              updated_mod = mod_txt
-              parent_key = (info["parent_gid"], info["parent_aid"])
-              parent_bumped = False
-              if parent_key in reactor_targets:
-                  updated_mod, parent_bumped = replace_parent_version(
-                      updated_mod, parent_key[0], parent_key[1], reactor_targets[parent_key], ver
-                  )
-              if (info["gid"], info["aid"]) in reactor_targets and info["own_ver"] == old_ver:
-                  updated_mod, _ = replace_own_version(updated_mod, old_ver, ver)
-              if updated_mod != mod_txt:
-                  mod_pom.write_text(updated_mod)
-                  touched.append(str(mod_pom))
-                  print(f"Updated {mod_pom} (parent_bumped={parent_bumped})")
-
-          pathlib.Path(".lse-bumped-poms.txt").write_text("\n".join(touched) + "\n")
-          PY
+          # Use Maven's own POM model instead of hand-rolled XML/regex rewriting so profiles,
+          # namespaces, ${project.*} expressions, external parents, comments, and coordinates are exact.
+          ./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.26.0:set \
+            -DnewVersion="${NEXT_VERSION}" \
+            -DgenerateBackupPoms=false \
+            -DprocessAllModules=true
+          if [ -n "${EXTRA_VERSION_PROPS}" ]; then
+            IFS=',' read -ra PROPS <<< "${EXTRA_VERSION_PROPS}"
+            for raw_prop in "${PROPS[@]}"; do
+              prop="$(echo "$raw_prop" | tr -d '[:space:]')"
+              [ -z "$prop" ] && continue
+              ./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.26.0:set-property \
+                -Dproperty="${prop}" \
+                -DnewVersion="${NEXT_VERSION}" \
+                -DgenerateBackupPoms=false \
+                -N
+            done
+          fi
           ./mvnw -B -DskipTests deploy
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          while IFS= read -r pom_file; do
-            [ -n "$pom_file" ] && git add "$pom_file"
-          done < .lse-bumped-poms.txt
-          rm -f .lse-bumped-poms.txt
+          git add -u -- 'pom.xml' '**/pom.xml'
+          git diff --cached --quiet && { echo "::error::No POM files changed for ${RELEASE_TAG}"; exit 1; }
           # Tag-only release commit: tag carries exact bumped POMs without pushing to protected main.
           git commit -m "chore(release): ${RELEASE_TAG} [skip release]"
           git tag -a "$RELEASE_TAG" -m "Release ${RELEASE_TAG}"

@@ -40,7 +40,7 @@
         <spotless-maven-plugin.version>3.11.0</spotless-maven-plugin.version>
         <google-java-format.version>2.0.0</google-java-format.version>
         <jacoco-maven-plugin.version>0.8.15</jacoco-maven-plugin.version>
-        <cyclonedx-maven-plugin.version>2.9.1</cyclonedx-maven-plugin.version>
+        <cyclonedx-maven-plugin.version>2.9.3</cyclonedx-maven-plugin.version>
 
         <!-- Central Quarkus Jib container defaults (no hand-written Dockerfiles in ms repos) -->
         <!-- Override lse.container.base-image with a @sha256 digest in CI/release builds (LSE-19) -->

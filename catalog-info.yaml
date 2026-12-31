@@ -1,0 +1,19 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: lse-plat-core
+  description: LetsScheduleEventz platform BOM, service parent POM, reusable CI workflows, Renovate preset, and Portal generator.
+  annotations:
+    github.com/project-slug: Rakshi-72/lse-plat-core
+    lse.io/component: platform
+    lse.io/kind: plat
+    lse.io/database: none
+  tags:
+    - app-lse
+    - comp-platform
+    - kind-plat
+spec:
+  type: library
+  lifecycle: experimental
+  owner: platform
+  system: letsscheduleeventz

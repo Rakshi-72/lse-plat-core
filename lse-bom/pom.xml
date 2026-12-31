@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>com.lse</groupId>
+    <artifactId>lse-bom</artifactId>
+    <version>0.1.0</version>
+    <packaging>pom</packaging>
+
+    <name>LetsScheduleEventz Platform BOM</name>
+    <description>Central Bill of Materials importing Quarkus 3.40.2.1 LTS and pinning shared LSE dependencies (ADR-006).</description>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <quarkus.platform.group-id>io.quarkus.platform</quarkus.platform.group-id>
+        <quarkus.platform.artifact-id>quarkus-bom</quarkus.platform.artifact-id>
+        <quarkus.platform.version>3.40.2.1</quarkus.platform.version>
+
+        <!-- Optional & test tooling pinned centrally (not auto-added to consumers) -->
+        <lse.archunit.version>1.5.1</lse.archunit.version>
+        <lse.mapstruct.version>1.7.0</lse.mapstruct.version>
+        <lse.wiremock.version>3.13.1</lse.wiremock.version>
+        <lse.keycloak.version>26.8.0</lse.keycloak.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <!-- Quarkus 3.40 LTS platform BOM (12-month support window; Quarkus 4.0 tracked via Renovate) -->
+            <dependency>
+                <groupId>${quarkus.platform.group-id}</groupId>
+                <artifactId>${quarkus.platform.artifact-id}</artifactId>
+                <version>${quarkus.platform.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+
+            <!-- ArchUnit (Java 25 bytecode supported) -->
+            <dependency>
+                <groupId>com.tngtech.archunit</groupId>
+                <artifactId>archunit-junit5</artifactId>
+                <version>${lse.archunit.version}</version>
+                <scope>test</scope>
+            </dependency>
+
+            <!-- MapStruct 1.7.0 (optional Trial per ADR-006; never auto-added) -->
+            <dependency>
+                <groupId>org.mapstruct</groupId>
+                <artifactId>mapstruct</artifactId>
+                <version>${lse.mapstruct.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.mapstruct</groupId>
+                <artifactId>mapstruct-processor</artifactId>
+                <version>${lse.mapstruct.version}</version>
+                <scope>provided</scope>
+            </dependency>
+
+            <!-- WireMock 3.x stable for provider mock / contract tests -->
+            <dependency>
+                <groupId>org.wiremock</groupId>
+                <artifactId>wiremock</artifactId>
+                <version>${lse.wiremock.version}</version>
+                <scope>test</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <distributionManagement>
+        <repository>
+            <id>github</id>
+            <name>GitHub Packages (Rakshi-72/lse-plat-core)</name>
+            <url>https://maven.pkg.github.com/Rakshi-72/lse-plat-core</url>
+        </repository>
+    </distributionManagement>
+</project>

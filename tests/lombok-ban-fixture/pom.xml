@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.lse</groupId>
+        <artifactId>lse-service-parent</artifactId>
+        <version>0.1.0</version>
+        <relativePath>../../lse-parent/pom.xml</relativePath>
+    </parent>
+
+    <artifactId>lombok-ban-fixture</artifactId>
+    <packaging>jar</packaging>
+    <name>Negative Test Fixture: Lombok Ban</name>
+    <description>Deliberately declares Lombok to prove lse-service-parent Enforcer fails validate (LSE-18). Excluded from root modules.</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.projectlombok</groupId>
+            <artifactId>lombok</artifactId>
+            <version>1.18.38</version>
+            <scope>provided</scope>
+        </dependency>
+    </dependencies>
+</project>

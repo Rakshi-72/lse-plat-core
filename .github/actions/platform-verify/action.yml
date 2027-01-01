@@ -37,7 +37,7 @@ runs:
           exit 1
         fi
         echo "$output"
-        echo "$output" | grep -q "Bundle: org.jacoco" || {
+        echo "$output" | grep -q "Coverage checks have not been met" || {
           echo "::error::Fixture failed, but NOT due to JaCoCo coverage check!"
           exit 1
         }

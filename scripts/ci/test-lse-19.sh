@@ -28,7 +28,8 @@ assert len(lines) <= 15, f"Caller workflow exceeds 15 lines ({len(lines)})"
 print(f"  Caller ok: {caller} ({len(lines)} lines <= 15)")
 
 preset = json.loads(pathlib.Path("renovate/default.json").read_text())
-assert not preset.get("customManagers"), "Reusable workflow refs must not be managed by both custom.regex and github-actions"\nassert any("github-actions" in r.get("matchManagers", []) for r in preset["packageRules"]), "Missing github-actions update policy"
+assert not preset.get("customManagers"), "Reusable workflow refs must not be managed by both custom.regex and github-actions"
+assert any("github-actions" in r.get("matchManagers", []) for r in preset["packageRules"]), "Missing github-actions update policy"
 assert any("org.projectlombok:lombok" in r.get("matchPackageNames", []) and r.get("enabled") is False for r in preset["packageRules"]), "Missing Lombok block in Renovate preset"
 print("  Renovate preset JSON ok.")
 PY

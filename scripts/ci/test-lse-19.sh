@@ -346,6 +346,18 @@ for path, job_id in (
 ):
     assert "if" not in load_wf(path)["jobs"][job_id], f"{path}:{job_id} must not be skippable (skipped passes required checks)"
 
+rt = load_wf(".github/workflows/platform-retarget.yml")
+assert pr_types(".github/workflows/platform-retarget.yml") == ["edited"], "retarget workflow runs on edits only"
+assert list(rt["jobs"]) == ["verify-retarget"], "retarget job must not be named verify"
+assert rt["jobs"]["verify-retarget"]["if"] == "github.event.changes.base != null", "retarget job runs on base changes only"
+shared = "./.github/actions/platform-verify"
+for path, job_id in ((".github/workflows/platform-ci.yml", "verify"), (".github/workflows/platform-retarget.yml", "verify-retarget")):
+    assert any(s.get("uses") == shared for s in load_wf(path)["jobs"][job_id]["steps"]), f"{path}: must use {shared}"
+for s in load_wf(".github/actions/platform-verify/action.yml")["runs"]["steps"]:
+    if "run" in s:
+        assert s["shell"] == "bash", f"composite step needs shell: {s['name']}"
+        subprocess.run(["bash", "-n"], input=s["run"], text=True, check=True)
+
 # 9c2. platform-ref auto-detection: caller pin wins, conflicting pins are rejected
 import os, tempfile
 use = "uses: Rakshi-72/lse-plat-core/.github/workflows/lib-release.yml@"

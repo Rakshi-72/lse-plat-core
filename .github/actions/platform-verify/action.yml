@@ -1,0 +1,46 @@
+name: Platform verify
+description: Build and test the platform (shared by platform-ci.yml and platform-retarget.yml)
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Java 25 (Temurin)
+      uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: "25"
+        cache: maven
+
+    - name: Install & verify BOM + parent POM
+      shell: bash
+      run: ./mvnw -B install
+
+    - name: Negative test — Lombok must be rejected by Enforcer
+      shell: bash
+      run: |
+        if output=$(./mvnw -B -f tests/lombok-ban-fixture/pom.xml validate 2>&1); then
+          echo "::error::Expected Lombok ban fixture to FAIL validate, but it passed!"
+          exit 1
+        fi
+        echo "$output"
+        echo "$output" | grep -q "Lombok is banned" || {
+          echo "::error::Fixture failed, but NOT due to Lombok ban rule!"
+          exit 1
+        }
+        echo "Verified: Lombok dependency rejected by maven-enforcer-plugin."
+
+    - name: Verify reusable CI workflows, Renovate preset & negative lint checks (LSE-19)
+      shell: bash
+      run: bash scripts/ci/test-lse-19.sh
+
+    - name: Verify PR change manifest template & validator tests
+      shell: bash
+      run: bash scripts/ci/test-pr-metadata.sh
+
+    - name: Verify Option B auto-release SemVer bumper & POM updater tests
+      shell: bash
+      run: bash scripts/ci/test-auto-release.sh
+
+    - name: End-to-end test — lib-release.yml Pattern 1 & tag-only multi-module releases
+      shell: bash
+      run: bash scripts/ci/test-lib-release-e2e.sh

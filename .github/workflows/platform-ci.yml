@@ -38,40 +38,8 @@ jobs:
           tar -xzf "${al_dir}/actionlint.tar.gz" -C "${al_dir}" actionlint
           "${al_dir}/actionlint" .github/workflows/*.yml examples/caller-quarkus-service.yml
 
-      - name: Set up Java 25 (Temurin)
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "25"
-          cache: maven
-
-      - name: Install & verify BOM + parent POM
-        run: ./mvnw -B install
-
-      - name: Negative test — Lombok must be rejected by Enforcer
-        run: |
-          if output=$(./mvnw -B -f tests/lombok-ban-fixture/pom.xml validate 2>&1); then
-            echo "::error::Expected Lombok ban fixture to FAIL validate, but it passed!"
-            exit 1
-          fi
-          echo "$output"
-          echo "$output" | grep -q "Lombok is banned" || {
-            echo "::error::Fixture failed, but NOT due to Lombok ban rule!"
-            exit 1
-          }
-          echo "Verified: Lombok dependency rejected by maven-enforcer-plugin."
-
-      - name: Verify reusable CI workflows, Renovate preset & negative lint checks (LSE-19)
-        run: bash scripts/ci/test-lse-19.sh
-
-      - name: Verify PR change manifest template & validator tests
-        run: bash scripts/ci/test-pr-metadata.sh
-
-      - name: Verify Option B auto-release SemVer bumper & POM updater tests
-        run: bash scripts/ci/test-auto-release.sh
-
-      - name: End-to-end test — lib-release.yml Pattern 1 & tag-only multi-module releases
-        run: bash scripts/ci/test-lib-release-e2e.sh
+      - name: Build & test platform
+        uses: ./.github/actions/platform-verify
 
   auto-release:
     if: >-

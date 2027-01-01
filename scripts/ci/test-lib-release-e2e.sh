@@ -45,10 +45,13 @@ SH
 chmod +x "$TMP/bin/gh"
 
 write_mvnw_wrapper() {
-  local dest="$1" deploy_dir="$2"
+  local dest="$1" deploy_dir="$2" log_file="${3:-}"
   cat > "$dest/mvnw" <<SH
 #!/usr/bin/env bash
 set -euo pipefail
+if [ -n "${log_file}" ]; then
+  echo "\$*" >> "${log_file}"
+fi
 args=()
 if [ -n "\${MVN_SETTINGS:-}" ]; then
   args+=(-s "\${MVN_SETTINGS}")
@@ -385,11 +388,93 @@ test "$(pom_xml_val "$SM_DEPLOY/com/lse/lse-e2e-single/0.1.1/lse-e2e-single-0.1.
 grep -Fxq "release create v0.1.1 --generate-notes --title v0.1.1" "$SM_GH"
 echo "  PASS: tag-only single-module release v0.1.1 kept main at B and published tag."
 
-echo "=== E2E Scenario D: Manual v* tag/POM version mismatch guard ==="
-if (cd "$SM_WORK" && GITHUB_REF_NAME="v0.9.9" bash "$TMP/manual.sh") >/dev/null 2>&1; then
+echo "=== E2E Scenario D: Manual v* tag checks (mismatch blocks deploy; \${revision} resolves) ==="
+MAN_DEPLOY="$TMP/man-deploy"
+MAN_MVN_LOG="$TMP/man-mvn.log"
+MAN_ERR="$TMP/man-err.log"
+mkdir -p "$MAN_DEPLOY"
+: > "$MAN_MVN_LOG"
+write_mvnw_wrapper "$SM_WORK" "$MAN_DEPLOY" "$MAN_MVN_LOG"
+if (cd "$SM_WORK" && GITHUB_REF_NAME="v0.9.9" bash "$TMP/manual.sh") >"$MAN_ERR" 2>&1; then
   echo "  FAIL: expected manual tag v0.9.9 mismatch against pom.xml 0.1.1 to fail!" >&2
   exit 1
 fi
-echo "  PASS: manual tag v0.9.9 rejected when pom.xml is 0.1.1."
+grep -Fq "Tag v0.9.9 expects pom.xml version 0.9.9, found 0.1.1" "$MAN_ERR"
+if grep -Fq "deploy" "$MAN_MVN_LOG"; then
+  echo "  FAIL: manual tag mismatch invoked Maven deploy!" >&2
+  cat "$MAN_MVN_LOG" >&2
+  exit 1
+fi
+test -z "$(ls -A "$MAN_DEPLOY")"
+
+# Matching property-based version (<version>${revision}</version>) must deploy cleanly
+REV_WORK="$TMP/rev-work"
+REV_DEPLOY="$TMP/rev-deploy"
+mkdir -p "$REV_WORK/src/main/java/com/lse/e2e" "$REV_DEPLOY"
+cat > "$REV_WORK/pom.xml" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <parent>
+    <groupId>com.lse</groupId>
+    <artifactId>lse-service-parent</artifactId>
+    <version>${PARENT_VER}</version>
+    <relativePath/>
+  </parent>
+  <artifactId>lse-e2e-rev</artifactId>
+  <version>\${revision}</version>
+  <properties>
+    <revision>0.2.0</revision>
+  </properties>
+</project>
+EOF
+cat > "$REV_WORK/src/main/java/com/lse/e2e/Rev.java" <<'JAVA'
+package com.lse.e2e;
+
+/** Minimal property-version fixture. */
+public record Rev(String value) {}
+JAVA
+write_mvnw_wrapper "$REV_WORK" "$REV_DEPLOY"
+(cd "$REV_WORK" && GITHUB_REF_NAME="v0.2.0" bash "$TMP/manual.sh")
+test -f "$REV_DEPLOY/com/lse/lse-e2e-rev/0.2.0/lse-e2e-rev-0.2.0.jar"
+echo "  PASS: mismatched tag blocked before deploy; \${revision} tag v0.2.0 deployed."
+
+echo "=== E2E Scenario E: Atomic push rejected post-deploy records tag & still fails ==="
+REC_BARE="$TMP/rec-origin.git"
+REC_WORK="$TMP/rec-work"
+REC_DEPLOY="$TMP/rec-deploy"
+REC_GH="$TMP/rec-gh.log"
+mkdir -p "$REC_WORK" "$REC_DEPLOY"
+: > "$REC_GH"
+cp "$SM_WORK/pom.xml" "$REC_WORK/pom.xml"
+mkdir -p "$REC_WORK/src/main/java/com/lse/e2e"
+cp "$SM_WORK/src/main/java/com/lse/e2e/Single.java" "$REC_WORK/src/main/java/com/lse/e2e/Single.java"
+python3 - "$REC_WORK/pom.xml" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text().replace("<version>0.1.1</version>", "<version>0.1.0</version>"))
+PY
+write_mvnw_wrapper "$REC_WORK" "$REC_DEPLOY"
+git_init_and_push_base "$REC_BARE" "$REC_WORK"
+cat > "$REC_BARE/hooks/update" <<'HOOK'
+#!/usr/bin/env bash
+if [ "$1" = "refs/heads/main" ]; then
+  echo "rejecting main push to simulate race after pre-deploy check" >&2
+  exit 1
+fi
+HOOK
+chmod +x "$REC_BARE/hooks/update"
+
+REC_MAIN_BEFORE="$(git -C "$REC_BARE" rev-parse refs/heads/main)"
+REC_ERR="$TMP/rec-err.log"
+if run_release "$REC_WORK" "0.1.1" "v0.1.1" "" "true" "$REC_GH" >"$REC_ERR" 2>&1; then
+  echo "  FAIL: expected post-deploy atomic push failure to exit non-zero!" >&2
+  exit 1
+fi
+grep -Fq "Atomic push to main+tag failed after deploy" "$REC_ERR"
+test "$(git -C "$REC_BARE" rev-parse refs/heads/main)" = "$REC_MAIN_BEFORE"
+git -C "$REC_BARE" rev-parse --verify -q refs/tags/v0.1.1 >/dev/null
+grep -Fxq "release create v0.1.1 --generate-notes --title v0.1.1" "$REC_GH"
+echo "  PASS: post-deploy atomic push failure tagged v0.1.1, created release, and exited non-zero."
 
 echo "ALL LIB-RELEASE END-TO-END TESTS PASSED."

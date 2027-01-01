@@ -332,6 +332,7 @@ assert "re.subn" not in s7e, "Stage 7e must not rewrite POMs with regex"
 
 concurrency = qs["jobs"]["ci"]["concurrency"]
 assert concurrency["cancel-in-progress"] is False, "Service release concurrency must never cancel an active release"
+assert concurrency["queue"] == "max", "Service releases must preserve all pending runs"
 assert "github.ref == 'refs/heads/main'" in concurrency["group"], "Main releases must use the serialized release group"
 assert "startsWith(github.ref, 'refs/tags/v')" in concurrency["group"], "v* tags must share the serialized release group"
 
@@ -414,6 +415,7 @@ assert vref in tags, f"validator-ref default {vref!r} does not exist as a git ta
 pc = load_wf(".github/workflows/platform-ci.yml")
 al_step = next(s for s in pc["jobs"]["verify"]["steps"] if "actionlint" in s["name"])["run"]
 assert 'al_ver="1.7.12"' in al_step and "sha256sum -c" in al_step, "actionlint step must be version-pinned and SHA256-verified"
+assert 'unexpected key "queue" for "concurrency" section' in al_step, "actionlint must narrowly ignore its outdated concurrency.queue schema"
 subprocess.run(["bash", "-n"], input=al_step, text=True, check=True)
 print("  PASS: LSE-80 single bump-version.py, versions:set Stage 7e, PR-edit skip, validator-ref tag, & actionlint verified.")
 PY

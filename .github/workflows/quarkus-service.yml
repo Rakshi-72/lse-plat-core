@@ -72,7 +72,6 @@ permissions:
 
 jobs:
   ci:
-    if: github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null
     runs-on: ubuntu-latest
     env:
       SVC_NAME: ${{ inputs.service-name }}
@@ -302,7 +301,23 @@ jobs:
           set -euo pipefail
           PLAT_REF="${PLATFORM_REF_INPUT}"
           if [ -z "${PLAT_REF}" ]; then
-            PLAT_REF="$(grep -hEo 'Rakshi-72/lse-plat-core/\.github/workflows/(lib-release|quarkus-service|lse-ci)\.yml@v[0-9]+\.[0-9]+\.[0-9]+' .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null | head -n1 | sed 's/.*@//' || true)"
+            pin_re='Rakshi-72/lse-plat-core/\.github/workflows/(lib-release|quarkus-service|lse-ci)\.yml@v[0-9]+\.[0-9]+\.[0-9]+'
+            # Prefer the running caller workflow; scan all workflows only if it holds no direct pin.
+            caller="${GITHUB_WORKFLOW_REF:-}"
+            caller="${caller%%@*}"
+            caller="${caller#"${GITHUB_REPOSITORY:-}"/}"
+            pins=""
+            if [ -f "${caller}" ]; then
+              pins="$(grep -hEo "${pin_re}" "${caller}" || true)"
+            fi
+            if [ -z "${pins}" ]; then
+              pins="$(grep -hEo "${pin_re}" .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null || true)"
+            fi
+            PLAT_REF="$(printf '%s\n' "${pins}" | sed 's/.*@//' | sort -u)"
+            if [[ "${PLAT_REF}" == *$'\n'* ]]; then
+              echo "::error::Conflicting Rakshi-72/lse-plat-core pins ($(echo "${PLAT_REF}" | tr '\n' ' ')); pass inputs.platform-ref"
+              exit 1
+            fi
           fi
           if [[ ! "${PLAT_REF}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Could not determine pinned @vX.Y.Z tag for Rakshi-72/lse-plat-core (pass inputs.platform-ref if needed); got '${PLAT_REF}'"

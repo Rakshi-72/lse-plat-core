@@ -332,31 +332,46 @@ assert "re.subn" not in s7e, "Stage 7e must not rewrite POMs with regex"
 s8b = next(s for s in qs_steps if "Stage 8b" in s["name"])["run"]
 assert "git add -u -- ':(glob)**/pom.xml'" in s8b, "Stage 8b must stage all changed pom.xml files"
 
-# 9c. Skip Maven verify on PR title/body edits (still run when base branch changes)
-def eval_skip_expr(raw, event_name, action, base_changed):
-    expr = re.sub(r"\s+", " ", raw.strip())
-    expr = expr.replace("&&", " and ").replace("||", " or ")
-    expr = expr.replace("github.event_name", "event_name")
-    expr = expr.replace("github.event.action", "action")
-    expr = expr.replace("github.event.changes.base != null", "base_changed")
-    return bool(eval(expr, {"__builtins__": {}}, {"event_name": event_name, "action": action, "base_changed": base_changed}))
+# 9c. PR title/body edits never trigger or skip Maven verify; only metadata validation reruns
+def pr_types(path):
+    wf = load_wf(path)
+    return (wf.get("on") or wf.get("true"))["pull_request"]["types"]
 
-skip_cases = [
-    ("push", "", False, True),
-    ("pull_request", "opened", False, True),
-    ("pull_request", "synchronize", False, True),
-    ("pull_request", "edited", False, False),
-    ("pull_request", "edited", True, True),
-]
+assert "edited" not in pr_types(".github/workflows/platform-ci.yml"), "platform-ci must not run on PR edits"
+assert "edited" in pr_types(".github/workflows/platform-pr-metadata.yml"), "PR metadata must revalidate on edits"
 for path, job_id in (
     (".github/workflows/platform-ci.yml", "verify"),
     (".github/workflows/lib-release.yml", "verify-and-release"),
     (".github/workflows/quarkus-service.yml", "ci"),
 ):
-    cond = load_wf(path)["jobs"][job_id]["if"]
-    for ev, act, bc, exp in skip_cases:
-        got = eval_skip_expr(cond, ev, act, bc)
-        assert got is exp, f"{path}:{job_id} ({ev}/{act}/base={bc}) expected {exp}, got {got}"
+    assert "if" not in load_wf(path)["jobs"][job_id], f"{path}:{job_id} must not be skippable (skipped passes required checks)"
+
+# 9c2. platform-ref auto-detection: caller pin wins, conflicting pins are rejected
+import os, tempfile
+use = "uses: Rakshi-72/lse-plat-core/.github/workflows/lib-release.yml@"
+for path, step_match in (
+    (".github/workflows/lib-release.yml", "Compute next SemVer"),
+    (".github/workflows/quarkus-service.yml", "Stage 7d"),
+):
+    run = next(s for s in next(iter(load_wf(path)["jobs"].values()))["steps"] if step_match in s["name"])["run"]
+    snippet = "set -euo pipefail\n" + run[run.index('PLAT_REF="${PLATFORM_REF_INPUT}"'):run.index("BUMP_SCRIPT=")] + 'echo "REF=${PLAT_REF}"\n'
+    for label, files, caller, expected in (
+        ("caller pin wins", {"a.yml": "v0.1.4", "z.yml": "v0.1.10"}, "z.yml", "v0.1.10"),
+        ("single pin via scan", {"a.yml": "v0.1.10"}, "missing.yml", "v0.1.10"),
+        ("conflicting pins", {"a.yml": "v0.1.4", "z.yml": "v0.1.10"}, "missing.yml", None),
+    ):
+        with tempfile.TemporaryDirectory() as d:
+            wfd = pathlib.Path(d, ".github/workflows")
+            wfd.mkdir(parents=True)
+            for name, ref in files.items():
+                (wfd / name).write_text(f"    {use}{ref}\n")
+            env = dict(os.environ, PLATFORM_REF_INPUT="", GITHUB_REPOSITORY="o/r",
+                       GITHUB_WORKFLOW_REF=f"o/r/.github/workflows/{caller}@refs/heads/main")
+            res = subprocess.run(["bash", "-c", snippet], cwd=d, env=env, text=True, capture_output=True)
+            if expected is None:
+                assert res.returncode != 0 and "Conflicting" in res.stdout, f"{path}: {label}: {res.stdout}{res.stderr}"
+            else:
+                assert res.stdout.strip() == f"REF={expected}", f"{path}: {label}: {res.stdout}{res.stderr}"
 
 # 9d. pr-metadata-check.yml validator-ref default must be a real vX.Y.Z git tag
 pm = load_wf(".github/workflows/pr-metadata-check.yml")

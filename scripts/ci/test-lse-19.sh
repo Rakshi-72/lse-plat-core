@@ -144,7 +144,9 @@ assert m_val, "Expected root version-properties validator script before versions
 validator_code = textwrap.dedent(m_val.group(1))
 assert run.index("python3 - <<'PY'") < run.index("versions-maven-plugin:2.26.0:set"), "Property validation must run before versions:set and deploy"
 
-# Test root version-properties validator (declared/already-at-target ok; missing or profile/plugin-only rejected)
+assert "while IFS= read -r prop; do" in run and 'done <<< "${VALIDATED_PROPS}"' in run, "Expected loop to iterate validated newline-delimited list"
+
+# Test root version-properties validator + multiline/duplicate handling (declared/already-at-target ok; missing or profile/plugin-only rejected)
 with tempfile.TemporaryDirectory() as td:
     root = pathlib.Path(td)
     (root / "pom.xml").write_text(
@@ -155,10 +157,11 @@ with tempfile.TemporaryDirectory() as td:
         "<properties><profile.only.version>0.1.0</profile.only.version></properties></profile></profiles>\n"
         "</project>\n"
     )
-    ok = subprocess.run(["python3", "-c", validator_code], cwd=root, env=dict(os.environ, EXTRA_VERSION_PROPS="lib.version, same.version,"), capture_output=True, text=True)
+    ok = subprocess.run(["python3", "-c", validator_code], cwd=root, env=dict(os.environ, EXTRA_VERSION_PROPS="lib.version,\n same.version, lib.version,"), capture_output=True, text=True)
     assert ok.returncode == 0, f"Valid declared props rejected: {ok.stderr}"
+    assert ok.stdout.splitlines() == ["lib.version", "same.version"], f"Unexpected validated list: {ok.stdout!r}"
     for bad in ("typo.version", "profile.only.version", "plugin.only.version"):
-        res = subprocess.run(["python3", "-c", validator_code], cwd=root, env=dict(os.environ, EXTRA_VERSION_PROPS=f"lib.version, {bad}"), capture_output=True, text=True)
+        res = subprocess.run(["python3", "-c", validator_code], cwd=root, env=dict(os.environ, EXTRA_VERSION_PROPS=f"lib.version,\n {bad}"), capture_output=True, text=True)
         assert res.returncode != 0 and bad in res.stderr, f"Expected failure for {bad}, got rc={res.returncode} stderr={res.stderr!r}"
 
 # Test actual git add command on both single-module and multi-module repos

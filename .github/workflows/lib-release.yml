@@ -158,8 +158,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          VALIDATED_PROPS=""
           if [ -n "${EXTRA_VERSION_PROPS}" ]; then
-            python3 - <<'PY'
+            VALIDATED_PROPS="$(python3 - <<'PY'
           import os, sys, xml.etree.ElementTree as ET
           def local(tag): return tag.split("}", 1)[-1] if isinstance(tag, str) else ""
           root = ET.parse("pom.xml").getroot()
@@ -168,11 +169,13 @@ jobs:
               for child in root if local(child.tag) == "properties"
               for prop in child if local(prop.tag)
           }
-          requested = [p.strip() for p in os.environ["EXTRA_VERSION_PROPS"].split(",") if p.strip()]
+          requested = list(dict.fromkeys(p.strip() for p in os.environ["EXTRA_VERSION_PROPS"].split(",") if p.strip()))
           missing = [p for p in requested if p not in declared]
           if missing:
               sys.exit(f"::error::version-properties not declared in root pom.xml <properties>: {', '.join(missing)}")
+          print("\n".join(requested))
           PY
+          )"
           fi
           # Use Maven's own POM model instead of hand-rolled XML/regex rewriting so profiles,
           # namespaces, ${project.*} expressions, external parents, comments, and coordinates are exact.
@@ -180,10 +183,8 @@ jobs:
             -DnewVersion="${NEXT_VERSION}" \
             -DgenerateBackupPoms=false \
             -DprocessAllModules=true
-          if [ -n "${EXTRA_VERSION_PROPS}" ]; then
-            IFS=',' read -ra PROPS <<< "${EXTRA_VERSION_PROPS}"
-            for raw_prop in "${PROPS[@]}"; do
-              prop="$(echo "$raw_prop" | tr -d '[:space:]')"
+          if [ -n "${VALIDATED_PROPS}" ]; then
+            while IFS= read -r prop; do
               [ -z "$prop" ] && continue
               # autoLinkItems=false keeps the update on direct root <project>/<properties>
               # instead of letting an active profile override take precedence.
@@ -193,7 +194,7 @@ jobs:
                 -DautoLinkItems=false \
                 -DgenerateBackupPoms=false \
                 -N
-            done
+            done <<< "${VALIDATED_PROPS}"
           fi
           ./mvnw -B -DskipTests deploy
           git config user.name "github-actions[bot]"

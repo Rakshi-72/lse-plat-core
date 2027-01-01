@@ -383,7 +383,7 @@ jobs:
           base_sha="$(git rev-parse "${GITHUB_SHA}^{commit}")"
           remote_main_sha="$(git rev-parse FETCH_HEAD)"
           if [[ "${remote_main_sha}" != "${base_sha}" ]]; then
-            echo "::error::main advanced during this release (started at ${base_sha}, now ${remote_main_sha}); re-run from the latest main commit."
+            echo "::error::main advanced during this release (started at ${base_sha}, now ${remote_main_sha}); do not re-run this workflow. A run for a newer releasable commit on main will include these changes. If that commit skips release, another releasable push to main is needed."
             exit 1
           fi
 

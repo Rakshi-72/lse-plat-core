@@ -141,25 +141,19 @@ jobs:
           server-password: GITHUB_TOKEN
           cache: maven
 
-      - name: Stage 3 — Maven verify (Spotless, Enforcer/no-Lombok, unit, JaCoCo, ArchUnit, Testcontainers)
+      - name: Stage 3 — Maven verify & optional SonarQube Cloud analysis (JaCoCo PR new-code coverage)
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./mvnw -B verify
-
-      - name: Stage 3b — SonarQube Cloud analysis (JaCoCo coverage on PR new code)
-        if: >-
-          inputs.sonar-enabled &&
-          ((github.event_name == 'push' &&
-            github.ref == 'refs/heads/main' &&
-            !contains(github.event.head_commit.message, '[skip release]') &&
-            !startsWith(github.event.head_commit.message, 'chore(release):')) ||
-           (github.event_name == 'pull_request' &&
-            github.event.pull_request.head.repo.full_name == github.repository))
-        env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          GITHUB_ACTOR: ${{ github.actor }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_ELIGIBLE: >-
+            ${{ inputs.sonar-enabled &&
+                ((github.event_name == 'push' &&
+                  github.ref == 'refs/heads/main' &&
+                  !contains(github.event.head_commit.message, '[skip release]') &&
+                  !startsWith(github.event.head_commit.message, 'chore(release):')) ||
+                 (github.event_name == 'pull_request' &&
+                  github.event.pull_request.head.repo.full_name == github.repository)) }}
           SONAR_ORG_INPUT: ${{ inputs.sonar-organization }}
           SONAR_KEY_INPUT: ${{ inputs.sonar-project-key }}
           REPO_FULL: ${{ github.repository }}
@@ -169,33 +163,38 @@ jobs:
           PR_BASE_REF: ${{ github.base_ref }}
         run: |
           set -euo pipefail
-          if [ -z "${SONAR_TOKEN}" ]; then
-            echo "::notice::SONAR_TOKEN secret is absent; skipping SonarQube Cloud scan."
-            exit 0
+          mvn_args=(-B verify)
+          if [ "${SONAR_ELIGIBLE}" = "true" ]; then
+            if [ -z "${SONAR_TOKEN}" ]; then
+              echo "::notice::SONAR_TOKEN secret is absent; skipping SonarQube Cloud scan."
+            else
+              OWNER="${REPO_FULL%%/*}"
+              REPO_NAME="${REPO_FULL#*/}"
+              SONAR_ORG="${SONAR_ORG_INPUT:-$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')}"
+              SONAR_KEY="${SONAR_KEY_INPUT:-${OWNER}_${REPO_NAME}}"
+              # Run sonar:sonar in the SAME Maven session as verify so multi-module reactors
+              # resolve sibling modules directly from the reactor instead of local ~/.m2.
+              mvn_args=(
+                -B -ntp verify
+                org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar
+                "-Dsonar.host.url=https://sonarcloud.io"
+                "-Dsonar.organization=${SONAR_ORG}"
+                "-Dsonar.projectKey=${SONAR_KEY}"
+                "-Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml"
+              )
+              if [ "${EVENT_NAME}" = "pull_request" ]; then
+                # Explicit PR coordinates report JaCoCo coverage strictly on changed lines (New Code).
+                mvn_args+=(
+                  "-Dsonar.pullrequest.key=${PR_NUMBER}"
+                  "-Dsonar.pullrequest.branch=${PR_HEAD_REF}"
+                  "-Dsonar.pullrequest.base=${PR_BASE_REF}"
+                  "-Dsonar.pullrequest.provider=GitHub"
+                  "-Dsonar.pullrequest.github.repository=${REPO_FULL}"
+                )
+              fi
+            fi
           fi
-          OWNER="${REPO_FULL%%/*}"
-          REPO_NAME="${REPO_FULL#*/}"
-          SONAR_ORG="${SONAR_ORG_INPUT:-$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')}"
-          SONAR_KEY="${SONAR_KEY_INPUT:-${OWNER}_${REPO_NAME}}"
-          sonar_args=(
-            -B -ntp
-            org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar
-            "-Dsonar.host.url=https://sonarcloud.io"
-            "-Dsonar.organization=${SONAR_ORG}"
-            "-Dsonar.projectKey=${SONAR_KEY}"
-            "-Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml"
-          )
-          if [ "${EVENT_NAME}" = "pull_request" ]; then
-            # Explicit PR coordinates report JaCoCo coverage strictly on changed lines (New Code).
-            sonar_args+=(
-              "-Dsonar.pullrequest.key=${PR_NUMBER}"
-              "-Dsonar.pullrequest.branch=${PR_HEAD_REF}"
-              "-Dsonar.pullrequest.base=${PR_BASE_REF}"
-              "-Dsonar.pullrequest.provider=GitHub"
-              "-Dsonar.pullrequest.github.repository=${REPO_FULL}"
-            )
-          fi
-          ./mvnw "${sonar_args[@]}"
+          ./mvnw "${mvn_args[@]}"
 
       - name: Stage 4 — OpenAPI breaking-change check (oasdiff vs last v* tag)
         env:

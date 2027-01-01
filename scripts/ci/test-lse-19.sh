@@ -228,11 +228,42 @@ bash scripts/ci/test-multimodule-release.sh
 
 echo "=== 8. SonarQube Cloud + JaCoCo PR coverage step contract (LSE-60) ==="
 python3 - <<'PY'
-import json, subprocess
+import json, re, subprocess
 
-for path, step_match in (
-    (".github/workflows/lib-release.yml", "SonarQube Cloud analysis"),
-    (".github/workflows/quarkus-service.yml", "SonarQube Cloud analysis"),
+def eval_gha_expr(raw, ctx):
+    expr = raw.strip()
+    assert expr.startswith("${{") and expr.endswith("}}"), f"Expected GHA expression, got: {expr!r}"
+    expr = expr[3:-2].strip()
+    expr = re.sub(r"\s+", " ", expr)
+    expr = expr.replace("&&", " and ").replace("||", " or ")
+    expr = re.sub(r"!(?!=)", " not ", expr)
+    expr = re.sub(r"\binputs\.sonar-enabled\b", "sonar_enabled", expr)
+    expr = re.sub(r"\bgithub\.event_name\b", "event_name", expr)
+    expr = re.sub(r"\bgithub\.ref\b", "ref", expr)
+    expr = re.sub(r"\bgithub\.event\.head_commit\.message\b", "head_msg", expr)
+    expr = re.sub(r"\bgithub\.event\.pull_request\.head\.repo\.full_name\b", "pr_head_repo", expr)
+    expr = re.sub(r"\bgithub\.repository\b", "repo", expr)
+    env = dict(
+        ctx,
+        contains=lambda s, sub: sub in s,
+        startsWith=lambda s, pre: s.startswith(pre),
+    )
+    return bool(eval(expr, {"__builtins__": {}}, env))
+
+truth_table = [
+    ("disabled main push", dict(sonar_enabled=False, event_name="push", ref="refs/heads/main", head_msg="feat: x", pr_head_repo="", repo="o/r"), False),
+    ("disabled same-repo PR", dict(sonar_enabled=False, event_name="pull_request", ref="refs/pull/1/merge", head_msg="", pr_head_repo="o/r", repo="o/r"), False),
+    ("enabled fork PR", dict(sonar_enabled=True, event_name="pull_request", ref="refs/pull/1/merge", head_msg="", pr_head_repo="fork/r", repo="o/r"), False),
+    ("enabled tag push", dict(sonar_enabled=True, event_name="push", ref="refs/tags/v0.1.0", head_msg="feat: x", pr_head_repo="", repo="o/r"), False),
+    ("enabled chore(release) push", dict(sonar_enabled=True, event_name="push", ref="refs/heads/main", head_msg="chore(release): v0.1.1", pr_head_repo="", repo="o/r"), False),
+    ("enabled [skip release] push", dict(sonar_enabled=True, event_name="push", ref="refs/heads/main", head_msg="fix: y [skip release]", pr_head_repo="", repo="o/r"), False),
+    ("enabled eligible main push", dict(sonar_enabled=True, event_name="push", ref="refs/heads/main", head_msg="feat: x", pr_head_repo="", repo="o/r"), True),
+    ("enabled same-repo PR", dict(sonar_enabled=True, event_name="pull_request", ref="refs/pull/1/merge", head_msg="", pr_head_repo="o/r", repo="o/r"), True),
+]
+
+for path in (
+    ".github/workflows/lib-release.yml",
+    ".github/workflows/quarkus-service.yml",
 ):
     wf = json.loads(subprocess.check_output(
         ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))", path],
@@ -244,20 +275,24 @@ for path, step_match in (
     assert inputs["sonar-enabled"]["default"] is False, f"{path}: sonar-enabled must default to false"
     assert secrets["SONAR_TOKEN"]["required"] is False, f"{path}: SONAR_TOKEN must be optional"
     steps = next(iter(wf["jobs"].values()))["steps"]
-    step = next(s for s in steps if step_match in s["name"])
-    cond = step["if"]
-    assert "inputs.sonar-enabled" in cond, f"{path}: missing sonar-enabled guard"
-    assert "head.repo.full_name == github.repository" in cond, f"{path}: missing fork-PR guard"
-    assert "chore(release):" in cond and "[skip release]" in cond, f"{path}: missing release-commit skip"
+    verify_steps = [s for s in steps if "SonarQube Cloud analysis" in s["name"]]
+    assert len(verify_steps) == 1, f"{path}: expected verify & Sonar combined in a single step"
+    step = verify_steps[0]
     assert step["env"]["SONAR_TOKEN"] == "${{ secrets.SONAR_TOKEN }}", f"{path}: SONAR_TOKEN must be passed via env"
+    cond = step["env"]["SONAR_ELIGIBLE"]
+    for label, ctx, expected in truth_table:
+        got = eval_gha_expr(cond, ctx)
+        assert got is expected, f"{path}: SONAR_ELIGIBLE case '{label}' expected {expected}, got {got}"
     run = step["run"]
     assert "secrets.SONAR_TOKEN" not in run, f"{path}: never interpolate secrets directly into run script"
-    assert "org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar" in run, f"{path}: expected pinned sonar-maven-plugin:5.9.0.7382"
+    assert re.search(r"-B -ntp verify\s+org\.sonarsource\.scanner\.maven:sonar-maven-plugin:5\.9\.0\.7382:sonar", run), (
+        f"{path}: sonar:sonar must execute in the SAME Maven session as verify"
+    )
     assert "-Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml" in run, f"{path}: missing JaCoCo XML report path"
     for flag in ("-Dsonar.pullrequest.key=", "-Dsonar.pullrequest.branch=", "-Dsonar.pullrequest.base="):
         assert flag in run, f"{path}: missing PR coverage flag {flag}"
     subprocess.run(["bash", "-n"], input=run, text=True, check=True)
-    print(f"  PASS: {path} SonarQube Cloud + JaCoCo PR step verified.")
+    print(f"  PASS: {path} same-session SonarQube Cloud + JaCoCo PR step & gating truth table verified.")
 PY
 
 echo "ALL LSE-19 LOCAL VERIFICATION CHECKS PASSED."

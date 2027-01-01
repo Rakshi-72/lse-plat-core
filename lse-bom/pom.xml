@@ -21,7 +21,7 @@
         <!-- Optional & test tooling pinned centrally (not auto-added to consumers) -->
         <lse.archunit.version>1.5.1</lse.archunit.version>
         <lse.mapstruct.version>1.7.0</lse.mapstruct.version>
-        <lse.wiremock.version>3.13.1</lse.wiremock.version>
+        <lse.wiremock.version>3.13.3</lse.wiremock.version>
         <lse.keycloak.version>26.8.0</lse.keycloak.version>
     </properties>
 

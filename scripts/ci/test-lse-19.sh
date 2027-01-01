@@ -341,13 +341,16 @@ assert manual["if"] == "startsWith(github.ref, 'refs/tags/v')", "Manual release 
 assert "help:evaluate" in manual["run"] and "-Dexpression=project.version" in manual["run"], "Tag guard must read Maven's resolved project version"
 assert '[[ "${RELEASE_TAG}" != "v${POM_VERSION}" ]]' in manual["run"], "Tag guard must reject tag/POM mismatches"
 
-release = next(s for s in qs_steps if "Stage 8 — Commit bumped pom.xml and atomically push main + release tag" in s["name"])["run"]
+release_step = next(s for s in qs_steps if s.get("id") == "push-release-refs")
+release = release_step["run"]
 assert "git add -u -- ':(glob)**/pom.xml'" in release, "Release step must stage all changed POMs"
 assert "git fetch --no-tags origin main" in release and 'if [[ "${remote_main_sha}" != "${base_sha}" ]]' in release, "Release step must reject moved main"
 assert 'git push --atomic origin HEAD:refs/heads/main "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"' in release, "Release refs must be pushed atomically"
 assert release.index("git fetch --no-tags origin main") < release.index("git commit -m") < release.index("git push --atomic origin"), "Main check and atomic ref push must occur in order"
+subprocess.run(["bash", "-n"], input=manual["run"], text=True, check=True)
+subprocess.run(["bash", "-n"], input=release, text=True, check=True)
 image = next(s for s in qs_steps if "Stage 9 — Build & push immutable OCI image" in s["name"])
-assert qs_steps.index(next(s for s in qs_steps if "Stage 8 — Commit bumped pom.xml" in s["name"])) < qs_steps.index(image), "Release refs must be pushed before image publication"
+assert qs_steps.index(release_step) < qs_steps.index(image), "Release refs must be pushed before image publication"
 assert not any("Note GitOps digest-bump hook" in s["name"] for s in qs_steps), "Unimplemented Stage 9 GitOps placeholder must be removed"
 
 # 9c. PR title/body edits never trigger or skip Maven verify; only metadata validation reruns

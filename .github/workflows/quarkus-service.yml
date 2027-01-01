@@ -73,6 +73,10 @@ permissions:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    concurrency:
+      group: quarkus-service-${{ github.repository }}-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && 'release' || github.ref }}
+      cancel-in-progress: false
+      queue: max
     env:
       SVC_NAME: ${{ inputs.service-name }}
       SVC_COMPONENT: ${{ inputs.component }}
@@ -148,6 +152,25 @@ jobs:
           server-username: GITHUB_ACTOR
           server-password: GITHUB_TOKEN
           cache: maven
+
+      - name: Stage 1c — Validate manual release tag against Maven project version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          POM_VERSION="$(./mvnw -B -N -q -DforceStdout help:evaluate -Dexpression=project.version)"
+          if [[ ! "${POM_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The Maven root project version '${POM_VERSION}' is not a stable SemVer version."
+            exit 1
+          fi
+          if [[ "${RELEASE_TAG}" != "v${POM_VERSION}" ]]; then
+            echo "::error::Release tag ${RELEASE_TAG} does not match Maven project version ${POM_VERSION}; expected v${POM_VERSION}."
+            exit 1
+          fi
+          echo "Release tag ${RELEASE_TAG} matches Maven project version ${POM_VERSION}."
 
       - name: Stage 3 — Maven verify & optional SonarQube Cloud analysis (JaCoCo PR new-code coverage)
         env:
@@ -349,7 +372,30 @@ jobs:
             exit 1
           fi
 
-      - name: Stage 8 — Build & push immutable OCI image to GHCR (Option B merge or v* tag)
+      - name: Stage 8 — Commit bumped pom.xml and atomically push main + release tag (Option B)
+        id: push-release-refs
+        if: steps.semver.outputs.bump != '' && steps.semver.outputs.bump != 'none'
+        env:
+          RELEASE_TAG: ${{ steps.semver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          base_sha="$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          remote_main_sha="$(git rev-parse FETCH_HEAD)"
+          if [[ "${remote_main_sha}" != "${base_sha}" ]]; then
+            echo "::error::main advanced during this release (started at ${base_sha}, now ${remote_main_sha}); do not re-run this workflow. A run for a newer releasable commit on main will include these changes. If that commit skips release, another releasable push to main is needed."
+            exit 1
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -u -- ':(glob)**/pom.xml'
+          git diff --cached --quiet && { echo "::error::No POM files staged for ${RELEASE_TAG}"; exit 1; }
+          git commit -m "chore(release): ${RELEASE_TAG} [skip release]"
+          git tag -a "${RELEASE_TAG}" -m "Release ${RELEASE_TAG}"
+          git push --atomic origin HEAD:refs/heads/main "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+
+      - name: Stage 9 — Build & push immutable OCI image to GHCR (Option B merge or v* tag)
         if: >-
           ((steps.semver.outputs.bump != '' && steps.semver.outputs.bump != 'none') ||
           (startsWith(github.ref, 'refs/tags/v') && !contains(github.event.head_commit.message, '[skip release]'))) &&
@@ -366,35 +412,6 @@ jobs:
           set -euo pipefail
           ./mvnw -B -DskipTests package -Dquarkus.container-image.build=true
           echo "Published ghcr.io/rakshi-72/${SVC_NAME}:${RELEASE_TAG}" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Stage 8b — Commit bumped pom.xml & push release tag (Option B)
-        if: steps.semver.outputs.bump != '' && steps.semver.outputs.bump != 'none'
-        env:
-          RELEASE_TAG: ${{ steps.semver.outputs.tag }}
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -u -- ':(glob)**/pom.xml'
-          git diff --cached --quiet && { echo "::error::No POM files staged for ${RELEASE_TAG}"; exit 1; }
-          git commit -m "chore(release): ${RELEASE_TAG} [skip release]"
-          git tag -a "$RELEASE_TAG" -m "Release ${RELEASE_TAG}"
-          git push origin HEAD:main
-          git push origin "refs/tags/${RELEASE_TAG}"
-
-      - name: Stage 9 — Note GitOps digest-bump hook for lse-plat-deploy
-        if: >-
-          ((steps.semver.outputs.bump != '' && steps.semver.outputs.bump != 'none') ||
-          startsWith(github.ref, 'refs/tags/v')) &&
-          inputs.publish-image
-        env:
-          HAS_DEPLOY_TOKEN: ${{ secrets.DEPLOY_REPO_TOKEN != '' }}
-        run: |
-          if [ "$HAS_DEPLOY_TOKEN" != "true" ]; then
-            echo "DEPLOY_REPO_TOKEN not configured (optional until lse-plat-deploy is live); skipping automated PR."
-            exit 0
-          fi
-          echo "Automated digest-bump PR target: Rakshi-72/lse-plat-deploy apps/lse/${SVC_COMPONENT}/${SVC_NAME}/dev.yaml"
 
       - name: Stage 10 — Attach catalog & contract assets to GitHub Release (Option B merge or v* tag)
         if: >-

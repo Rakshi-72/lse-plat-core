@@ -36,7 +36,7 @@ jobs:
           curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${al_ver}/actionlint_${al_ver}_linux_amd64.tar.gz" -o "${al_dir}/actionlint.tar.gz"
           echo "${al_sha256}  ${al_dir}/actionlint.tar.gz" | sha256sum -c -
           tar -xzf "${al_dir}/actionlint.tar.gz" -C "${al_dir}" actionlint
-          "${al_dir}/actionlint" .github/workflows/*.yml examples/caller-quarkus-service.yml
+          "${al_dir}/actionlint" -ignore 'unexpected key "queue" for "concurrency" section' .github/workflows/*.yml examples/caller-quarkus-service.yml
 
       - name: Build & test platform
         uses: ./.github/actions/platform-verify

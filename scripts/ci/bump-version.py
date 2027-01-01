@@ -21,12 +21,17 @@ import pathlib
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 BREAKING_RE = re.compile(r"(^[a-z]+(\([^)]+\))?!:|BREAKING[ -]CHANGE:)", re.M)
 FEAT_RE = re.compile(r"^feat(\([^)]+\))?:", re.M)
 RELEASE_SUBJ_RE = re.compile(r"^chore\(release\):", re.I)
+
+
+def _local_name(tag: str) -> str:
+    return tag.split("}", 1)[-1] if isinstance(tag, str) else ""
 
 
 def run_git(*args: str) -> str:
@@ -45,12 +50,18 @@ def format_semver(v: tuple[int, int, int]) -> str:
 
 
 def read_project_version(xml_text: str) -> str:
-    stripped = re.sub(r"<parent\b.*?</parent>", "", xml_text, flags=re.S)
-    stripped = re.sub(r"<!--.*?-->", "", stripped, flags=re.S)
-    m = re.search(r"<version>\s*([^<\s]+)\s*</version>", stripped)
-    if not m:
-        raise ValueError("Could not find project <version> outside <parent>")
-    return m.group(1)
+    root = ET.fromstring(xml_text)
+    ver_el = next((c for c in root if _local_name(c.tag) == "version"), None)
+    if ver_el is None:
+        parent_el = next((c for c in root if _local_name(c.tag) == "parent"), None)
+        ver_el = (
+            next((c for c in parent_el if _local_name(c.tag) == "version"), None)
+            if parent_el is not None
+            else None
+        )
+    if ver_el is None or not ver_el.text or not ver_el.text.strip():
+        raise ValueError("Could not find project <version> or <parent><version> in pom.xml")
+    return ver_el.text.strip()
 
 
 def replace_project_version(xml_text: str, new_version: str) -> str:

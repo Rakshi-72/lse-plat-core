@@ -1,0 +1,24 @@
+name: Platform Core Retarget Verify
+
+# platform-ci.yml ignores `edited`, so a PR retargeted to main is built here.
+# The job must not be named `verify`: title/body edits skip it, and a skipped job counts as passing.
+on:
+  pull_request:
+    branches: [main]
+    types: [edited]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-retarget:
+    if: github.event.changes.base != null
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build & test platform
+        uses: ./.github/actions/platform-verify

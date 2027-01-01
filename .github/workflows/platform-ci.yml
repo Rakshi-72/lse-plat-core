@@ -3,7 +3,7 @@ name: Platform Core CI
 on:
   pull_request:
     branches: [main]
-    types: [opened, edited, synchronize, reopened, ready_for_review, converted_to_draft]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   push:
     branches: [main]
     tags: ["v*"]
@@ -18,65 +18,28 @@ permissions:
   pull-requests: read
 
 jobs:
-  pr-metadata:
-    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'renovate[bot]' && github.event.pull_request.user.login != 'dependabot[bot]'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Validate PR YAML change manifest
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-          IS_DRAFT: ${{ github.event.pull_request.draft }}
-        run: |
-          set -euo pipefail
-          args=(--env PR_BODY)
-          if [ "$IS_DRAFT" = "true" ]; then
-            args+=(--draft)
-          fi
-          ruby scripts/ci/validate-pr-metadata.rb "${args[@]}"
-
   verify:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Set up Java 25 (Temurin)
-        uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: "25"
-          cache: maven
+          fetch-depth: 0
 
-      - name: Install & verify BOM + parent POM
-        run: ./mvnw -B install
-
-      - name: Negative test — Lombok must be rejected by Enforcer
+      - name: Lint GitHub Actions workflows (actionlint v1.7.12)
         run: |
-          if output=$(./mvnw -B -f tests/lombok-ban-fixture/pom.xml validate 2>&1); then
-            echo "::error::Expected Lombok ban fixture to FAIL validate, but it passed!"
-            exit 1
-          fi
-          echo "$output"
-          echo "$output" | grep -q "Lombok is banned" || {
-            echo "::error::Fixture failed, but NOT due to Lombok ban rule!"
-            exit 1
-          }
-          echo "Verified: Lombok dependency rejected by maven-enforcer-plugin."
+          set -euo pipefail
+          al_ver="1.7.12"
+          al_sha256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          al_dir="$(mktemp -d)"
+          trap 'rm -rf "$al_dir"' EXIT
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${al_ver}/actionlint_${al_ver}_linux_amd64.tar.gz" -o "${al_dir}/actionlint.tar.gz"
+          echo "${al_sha256}  ${al_dir}/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf "${al_dir}/actionlint.tar.gz" -C "${al_dir}" actionlint
+          "${al_dir}/actionlint" .github/workflows/*.yml examples/caller-quarkus-service.yml
 
-      - name: Verify reusable CI workflows, Renovate preset & negative lint checks (LSE-19)
-        run: bash scripts/ci/test-lse-19.sh
-
-      - name: Verify PR change manifest template & validator tests
-        run: bash scripts/ci/test-pr-metadata.sh
-
-      - name: Verify Option B auto-release SemVer bumper & POM updater tests
-        run: bash scripts/ci/test-auto-release.sh
-
-      - name: End-to-end test — lib-release.yml Pattern 1 & tag-only multi-module releases
-        run: bash scripts/ci/test-lib-release-e2e.sh
+      - name: Build & test platform
+        uses: ./.github/actions/platform-verify
 
   auto-release:
     if: >-

@@ -38,11 +38,25 @@ steps = wf["jobs"]["verify-and-release"]["steps"]
 PY
 
 mkdir -p "$TMP/bin"
-cat > "$TMP/bin/gh" <<'SH'
+cat > "$TMP/bin/gh" <<SH
 #!/usr/bin/env bash
-echo "$*" >> "$GH_CALL_LOG"
+if [ "\${1:-}" = "api" ] && [[ "\${2:-}" == repos/Rakshi-72/lse-plat-core/contents/scripts/ci/bump-version.py* ]]; then
+  cat "${REPO_ROOT}/scripts/ci/bump-version.py"
+  exit 0
+fi
+echo "\$*" >> "\$GH_CALL_LOG"
 SH
 chmod +x "$TMP/bin/gh"
+
+write_caller_wf() {
+  local dest="$1"
+  mkdir -p "$dest/.github/workflows"
+  cat > "$dest/.github/workflows/ci.yml" <<'YAML'
+jobs:
+  ci:
+    uses: Rakshi-72/lse-plat-core/.github/workflows/lib-release.yml@v0.1.10
+YAML
+}
 
 write_mvnw_wrapper() {
   local dest="$1" deploy_dir="$2" log_file="${3:-}"
@@ -68,6 +82,7 @@ SH
 
 git_init_and_push_base() {
   local bare="$1" work="$2"
+  write_caller_wf "$work"
   git init -q --bare -b main "$bare"
   git -C "$work" init -q -b main
   git -C "$work" config user.name "LSE Test"
@@ -82,7 +97,14 @@ git_init_and_push_base() {
 run_semver() {
   local work="$1" out_file="$2"
   : > "$out_file"
-  (cd "$work" && GITHUB_OUTPUT="$out_file" bash "$TMP/semver.sh")
+  (
+    cd "$work"
+    PATH="$TMP/bin:$PATH" \
+      PLATFORM_REF_INPUT="" \
+      PLAT_CORE_READ_TOKEN="dummy-token" \
+      GITHUB_OUTPUT="$out_file" \
+      bash "$TMP/semver.sh"
+  )
 }
 
 read_out() {

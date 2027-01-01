@@ -49,12 +49,20 @@ on:
         required: false
         type: string
         default: ""
+      platform-ref:
+        description: "Optional pinned @vX.Y.Z tag of Rakshi-72/lse-plat-core for scripts/ci/bump-version.py (auto-detected from caller workflow pin when empty)"
+        required: false
+        type: string
+        default: ""
     secrets:
       DEPLOY_REPO_TOKEN:
         description: "Optional PAT/App token with PR write access to Rakshi-72/lse-plat-deploy"
         required: false
       SONAR_TOKEN:
         description: "Optional SonarQube Cloud token for CI-based analysis and JaCoCo PR coverage"
+        required: false
+      PLAT_CORE_READ_TOKEN:
+        description: "Optional read token if Rakshi-72/lse-plat-core is private"
         required: false
 
 permissions:
@@ -224,9 +232,9 @@ jobs:
             exit 0
           fi
           mkdir -p /tmp/oasdiff
-          git show "${prev_tag}:${spec}" > "/tmp/oasdiff/base.$(echo "${spec##*.}")"
+          git show "${prev_tag}:${spec}" > "/tmp/oasdiff/base.${spec##*.}"
           curl -fsSL "https://github.com/Tufin/oasdiff/releases/download/v${OASDIFF_VERSION}/oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz" | tar -xz -C /tmp/oasdiff oasdiff
-          /tmp/oasdiff/oasdiff breaking --fail-on ERR "/tmp/oasdiff/base.$(echo "${spec##*.}")" "$spec"
+          /tmp/oasdiff/oasdiff breaking --fail-on ERR "/tmp/oasdiff/base.${spec##*.}" "$spec"
 
       - name: Stage 5 — AsyncAPI 3.1.0 & CloudEvents JSON Schema checks (eda/edsoa)
         if: inputs.arch == 'eda' || inputs.arch == 'edsoa'
@@ -286,63 +294,60 @@ jobs:
           github.ref == 'refs/heads/main' &&
           !contains(github.event.head_commit.message, '[skip release]') &&
           !startsWith(github.event.head_commit.message, 'chore(release):')
+        env:
+          PLATFORM_REF_INPUT: ${{ inputs.platform-ref }}
+          PLAT_CORE_READ_TOKEN: ${{ secrets.PLAT_CORE_READ_TOKEN }}
         run: |
-          python3 - <<'PY'
-          import os, pathlib, re, subprocess
-          def git(*a): return subprocess.check_output(["git", *a], text=True).strip()
-          def pv(s): return tuple(map(int, s.split(".")))
-          txt = pathlib.Path("pom.xml").read_text()
-          stripped = re.sub(r"<parent\b.*?</parent>", "", txt, flags=re.S)
-          pom_v = pv(re.search(r"<version>\s*(\d+\.\d+\.\d+)\s*</version>", stripped).group(1))
-          tags = {pv(t[1:]) for t in git("tag", "--list", "v*").splitlines() if re.fullmatch(r"v\d+\.\d+\.\d+", t.strip())}
-          base = max(tags | {pom_v}) if tags else pom_v
-          rng = [f"v{'.'.join(map(str, max(tags)))}..HEAD"] if tags else []
-          log = git("log", *rng, "--format=%s%n%b%n---END---")
-          has_breaking, has_feat, found = False, False, False
-          for msg in (c.strip() for c in log.split("---END---") if c.strip()):
-              s = msg.splitlines()[0].strip()
-              if s.lower().startswith("chore(release):") or "[skip release]" in msg.lower():
-                  continue
-              found = True
-              if re.search(r"(^[a-z]+(\([^)]+\))?!:|BREAKING[ -]CHANGE:)", msg, re.M):
-                  has_breaking = True; break
-              if re.search(r"^feat(\([^)]+\))?:", s):
-                  has_feat = True
-          if not found:
-              nxt = base; bump = "none"
-          else:
-              maj, mino, pat = base
-              if maj == 0:
-                  # Pre-production (0.x): normal -> 0.1.1, major/breaking -> 0.2.0
-                  bump, nxt = ("minor", (0, mino + 1, 0)) if has_breaking else ("patch", (0, mino, pat + 1))
-              else:
-                  # Post-production (>= 1.0.0): standard SemVer (breaking -> 2.0.0+)
-                  bump, nxt = ("major", (maj + 1, 0, 0)) if has_breaking else ("minor", (maj, mino + 1, 0)) if has_feat else ("patch", (maj, mino, pat + 1))
-              while nxt in tags: nxt = (nxt[0], nxt[1], nxt[2] + 1)
-          ver = ".".join(map(str, nxt))
-          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
-              fh.write(f"next_version={ver}\ntag=v{ver}\nbump={bump}\n")
-          print(f"Computed next_version={ver} bump={bump}")
-          PY
+          set -euo pipefail
+          PLAT_REF="${PLATFORM_REF_INPUT}"
+          if [ -z "${PLAT_REF}" ]; then
+            pin_re='Rakshi-72/lse-plat-core/\.github/workflows/(lib-release|quarkus-service|lse-ci)\.yml@v[0-9]+\.[0-9]+\.[0-9]+'
+            # Prefer the running caller workflow; scan all workflows only if it holds no direct pin.
+            caller="${GITHUB_WORKFLOW_REF:-}"
+            caller="${caller%%@*}"
+            caller="${caller#"${GITHUB_REPOSITORY:-}"/}"
+            pins=""
+            if [ -f "${caller}" ]; then
+              pins="$(grep -hEo "${pin_re}" "${caller}" || true)"
+            fi
+            if [ -z "${pins}" ]; then
+              pins="$(grep -hEo "${pin_re}" .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null || true)"
+            fi
+            PLAT_REF="$(printf '%s\n' "${pins}" | sed 's/.*@//' | sort -u)"
+            if [[ "${PLAT_REF}" == *$'\n'* ]]; then
+              echo "::error::Conflicting Rakshi-72/lse-plat-core pins ($(echo "${PLAT_REF}" | tr '\n' ' ')); pass inputs.platform-ref"
+              exit 1
+            fi
+          fi
+          if [[ ! "${PLAT_REF}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Could not determine pinned @vX.Y.Z tag for Rakshi-72/lse-plat-core (pass inputs.platform-ref if needed); got '${PLAT_REF}'"
+            exit 1
+          fi
+          BUMP_SCRIPT="$(mktemp)"
+          trap 'rm -f "${BUMP_SCRIPT}"' EXIT
+          if [ -n "${PLAT_CORE_READ_TOKEN}" ]; then
+            GH_TOKEN="${PLAT_CORE_READ_TOKEN}" gh api \
+              "repos/Rakshi-72/lse-plat-core/contents/scripts/ci/bump-version.py?ref=${PLAT_REF}" \
+              -H "Accept: application/vnd.github.raw" > "${BUMP_SCRIPT}"
+          else
+            curl -fsSL "https://raw.githubusercontent.com/Rakshi-72/lse-plat-core/${PLAT_REF}/scripts/ci/bump-version.py" -o "${BUMP_SCRIPT}"
+          fi
+          python3 "${BUMP_SCRIPT}" --compute-only
 
       - name: Stage 7e — Bump pom.xml version (Option B)
         if: steps.semver.outputs.bump != '' && steps.semver.outputs.bump != 'none'
         env:
           NEXT_VERSION: ${{ steps.semver.outputs.next_version }}
         run: |
-          python3 - <<'PY'
-          import os, pathlib, re
-          ver = os.environ["NEXT_VERSION"]
-          p = pathlib.Path("pom.xml")
-          txt = p.read_text()
-          pm = re.search(r"<parent\b.*?</parent>", txt, flags=re.S)
-          pe = pm.end() if pm else 0
-          sm = re.search(r"<(properties|dependencies|dependencyManagement|build|modules)\b", txt[pe:])
-          we = pe + sm.start() if sm else len(txt)
-          win, n = re.subn(r"(<version>\s*)[^<\s]+(\s*</version>)", rf"\g<1>{ver}\g<2>", txt[pe:we], count=1)
-          if n != 1: raise SystemExit("Could not locate project <version> in pom.xml")
-          p.write_text(txt[:pe] + win + txt[we:])
-          PY
+          set -euo pipefail
+          ./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.26.0:set \
+            -DnewVersion="${NEXT_VERSION}" \
+            -DgenerateBackupPoms=false \
+            -DprocessAllModules=true
+          if git diff --quiet -- ':(glob)**/pom.xml'; then
+            echo "::error::No POM files changed for ${NEXT_VERSION}"
+            exit 1
+          fi
 
       - name: Stage 8 — Build & push immutable OCI image to GHCR (Option B merge or v* tag)
         if: >-
@@ -370,7 +375,8 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add pom.xml
+          git add -u -- ':(glob)**/pom.xml'
+          git diff --cached --quiet && { echo "::error::No POM files staged for ${RELEASE_TAG}"; exit 1; }
           git commit -m "chore(release): ${RELEASE_TAG} [skip release]"
           git tag -a "$RELEASE_TAG" -m "Release ${RELEASE_TAG}"
           git push origin HEAD:main

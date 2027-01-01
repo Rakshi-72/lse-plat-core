@@ -47,11 +47,11 @@ check_tag_pin() {
   return "$fail"
 }
 
-echo "=== 2. Tag-pin lint (positive @v0.1.4 & negative @main) ==="
+echo "=== 2. Tag-pin lint (positive @vX.Y.Z & negative @main) ==="
 check_tag_pin examples/caller-quarkus-service.yml
-echo "  PASS: @v0.1.4 caller accepted."
+echo "  PASS: pinned caller accepted."
 
-sed 's/@v0.1.4/@main/' examples/caller-quarkus-service.yml > "$TMP/bad-caller.yml"
+sed -E 's/@v[0-9]+\.[0-9]+\.[0-9]+/@main/' examples/caller-quarkus-service.yml > "$TMP/bad-caller.yml"
 if check_tag_pin "$TMP/bad-caller.yml"; then
   echo "  FAIL: @main caller should have been rejected!" >&2
   exit 1
@@ -293,6 +293,112 @@ for path in (
         assert flag in run, f"{path}: missing PR coverage flag {flag}"
     subprocess.run(["bash", "-n"], input=run, text=True, check=True)
     print(f"  PASS: {path} same-session SonarQube Cloud + JaCoCo PR step & gating truth table verified.")
+PY
+
+echo "=== 9. LSE-80 deduplication, versions:set, PR-edit skip, pins & actionlint ==="
+python3 - <<'PY'
+import json, pathlib, re, subprocess
+
+def load_wf(path):
+    return json.loads(subprocess.check_output(
+        ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))", path],
+        text=True,
+    ))
+
+# 9a. Single SemVer script (no duplicated inline Python SemVer logic in workflows)
+for path, step_match in (
+    (".github/workflows/lib-release.yml", "Compute next SemVer"),
+    (".github/workflows/quarkus-service.yml", "Stage 7d"),
+):
+    raw = pathlib.Path(path).read_text()
+    assert "BREAKING[ -]CHANGE:" not in raw and "def pv(" not in raw, f"{path}: duplicated inline SemVer script found"
+    wf = load_wf(path)
+    steps = next(iter(wf["jobs"].values()))["steps"]
+    step = next(s for s in steps if step_match in s["name"])
+    run = step["run"]
+    assert "scripts/ci/bump-version.py" in run and "--compute-only" in run, f"{path}: must invoke bump-version.py --compute-only"
+    assert "secrets.PLAT_CORE_READ_TOKEN" not in run, f"{path}: never interpolate secrets directly into run script"
+    assert step["env"]["PLAT_CORE_READ_TOKEN"] == "${{ secrets.PLAT_CORE_READ_TOKEN }}", f"{path}: pass PLAT_CORE_READ_TOKEN via env"
+    subprocess.run(["bash", "-n"], input=run, text=True, check=True)
+
+# 9b. Stage 7e uses versions:set (no regex POM rewrite) and Stage 8b stages all module POMs
+qs = load_wf(".github/workflows/quarkus-service.yml")
+qs_steps = qs["jobs"]["ci"]["steps"]
+s7e = next(s for s in qs_steps if "Stage 7e" in s["name"])["run"]
+assert "org.codehaus.mojo:versions-maven-plugin:2.26.0:set" in s7e, "Stage 7e must use pinned versions-maven-plugin:set"
+assert "-DprocessAllModules=true" in s7e, "Stage 7e must pass -DprocessAllModules=true"
+assert "git diff --quiet -- ':(glob)**/pom.xml'" in s7e, "Stage 7e must verify POM changed"
+assert "re.subn" not in s7e, "Stage 7e must not rewrite POMs with regex"
+s8b = next(s for s in qs_steps if "Stage 8b" in s["name"])["run"]
+assert "git add -u -- ':(glob)**/pom.xml'" in s8b, "Stage 8b must stage all changed pom.xml files"
+
+# 9c. PR title/body edits never trigger or skip Maven verify; only metadata validation reruns
+def pr_types(path):
+    wf = load_wf(path)
+    return (wf.get("on") or wf.get("true"))["pull_request"]["types"]
+
+assert "edited" not in pr_types(".github/workflows/platform-ci.yml"), "platform-ci must not run on PR edits"
+assert "edited" in pr_types(".github/workflows/platform-pr-metadata.yml"), "PR metadata must revalidate on edits"
+for path, job_id in (
+    (".github/workflows/platform-ci.yml", "verify"),
+    (".github/workflows/lib-release.yml", "verify-and-release"),
+    (".github/workflows/quarkus-service.yml", "ci"),
+):
+    assert "if" not in load_wf(path)["jobs"][job_id], f"{path}:{job_id} must not be skippable (skipped passes required checks)"
+
+rt = load_wf(".github/workflows/platform-retarget.yml")
+assert pr_types(".github/workflows/platform-retarget.yml") == ["edited"], "retarget workflow runs on edits only"
+assert list(rt["jobs"]) == ["verify-retarget"], "retarget job must not be named verify"
+assert rt["jobs"]["verify-retarget"]["if"] == "github.event.changes.base != null", "retarget job runs on base changes only"
+shared = "./.github/actions/platform-verify"
+for path, job_id in ((".github/workflows/platform-ci.yml", "verify"), (".github/workflows/platform-retarget.yml", "verify-retarget")):
+    assert any(s.get("uses") == shared for s in load_wf(path)["jobs"][job_id]["steps"]), f"{path}: must use {shared}"
+for s in load_wf(".github/actions/platform-verify/action.yml")["runs"]["steps"]:
+    if "run" in s:
+        assert s["shell"] == "bash", f"composite step needs shell: {s['name']}"
+        subprocess.run(["bash", "-n"], input=s["run"], text=True, check=True)
+
+# 9c2. platform-ref auto-detection: caller pin wins, conflicting pins are rejected
+import os, tempfile
+use = "uses: Rakshi-72/lse-plat-core/.github/workflows/lib-release.yml@"
+for path, step_match in (
+    (".github/workflows/lib-release.yml", "Compute next SemVer"),
+    (".github/workflows/quarkus-service.yml", "Stage 7d"),
+):
+    run = next(s for s in next(iter(load_wf(path)["jobs"].values()))["steps"] if step_match in s["name"])["run"]
+    snippet = "set -euo pipefail\n" + run[run.index('PLAT_REF="${PLATFORM_REF_INPUT}"'):run.index("BUMP_SCRIPT=")] + 'echo "REF=${PLAT_REF}"\n'
+    for label, files, caller, expected in (
+        ("caller pin wins", {"a.yml": "v0.1.4", "z.yml": "v0.1.10"}, "z.yml", "v0.1.10"),
+        ("single pin via scan", {"a.yml": "v0.1.10"}, "missing.yml", "v0.1.10"),
+        ("conflicting pins", {"a.yml": "v0.1.4", "z.yml": "v0.1.10"}, "missing.yml", None),
+    ):
+        with tempfile.TemporaryDirectory() as d:
+            wfd = pathlib.Path(d, ".github/workflows")
+            wfd.mkdir(parents=True)
+            for name, ref in files.items():
+                (wfd / name).write_text(f"    {use}{ref}\n")
+            env = dict(os.environ, PLATFORM_REF_INPUT="", GITHUB_REPOSITORY="o/r",
+                       GITHUB_WORKFLOW_REF=f"o/r/.github/workflows/{caller}@refs/heads/main")
+            res = subprocess.run(["bash", "-c", snippet], cwd=d, env=env, text=True, capture_output=True)
+            if expected is None:
+                assert res.returncode != 0 and "Conflicting" in res.stdout, f"{path}: {label}: {res.stdout}{res.stderr}"
+            else:
+                assert res.stdout.strip() == f"REF={expected}", f"{path}: {label}: {res.stdout}{res.stderr}"
+
+# 9d. pr-metadata-check.yml validator-ref default must be a real vX.Y.Z git tag
+pm = load_wf(".github/workflows/pr-metadata-check.yml")
+on_cfg = pm.get("on") or pm.get("true")
+vref = on_cfg["workflow_call"]["inputs"]["validator-ref"]["default"]
+assert re.fullmatch(r"v\d+\.\d+\.\d+", vref), f"validator-ref default must be vX.Y.Z, got {vref!r}"
+tags = set(subprocess.check_output(["git", "tag", "--list", "v*"], text=True).splitlines())
+assert vref in tags, f"validator-ref default {vref!r} does not exist as a git tag"
+
+# 9e. platform-ci.yml runs pinned checksum-verified actionlint v1.7.12
+pc = load_wf(".github/workflows/platform-ci.yml")
+al_step = next(s for s in pc["jobs"]["verify"]["steps"] if "actionlint" in s["name"])["run"]
+assert 'al_ver="1.7.12"' in al_step and "sha256sum -c" in al_step, "actionlint step must be version-pinned and SHA256-verified"
+subprocess.run(["bash", "-n"], input=al_step, text=True, check=True)
+print("  PASS: LSE-80 single bump-version.py, versions:set Stage 7e, PR-edit skip, validator-ref tag, & actionlint verified.")
 PY
 
 echo "ALL LSE-19 LOCAL VERIFICATION CHECKS PASSED."

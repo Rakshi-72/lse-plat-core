@@ -41,7 +41,12 @@ runs:
           echo "::error::Fixture failed, but NOT due to JaCoCo coverage check!"
           exit 1
         }
+        if echo "$output" | grep -q "Rule violated for class .*UncoveredNestedDomainService"; then
+          echo "::error::Nested domain class was not excluded from the JaCoCo check!"
+          exit 1
+        fi
         echo "Verified: Uncovered domain class rejected by JaCoCo domain coverage gate."
+        echo "Verified: Nested domain class excluded from the JaCoCo domain coverage gate."
 
     - name: Verify reusable CI workflows, Renovate preset & negative lint checks (LSE-19)
       shell: bash

@@ -13,4 +13,14 @@ public final class UncoveredDomainService {
     }
     return false;
   }
+
+  public static final class UncoveredNestedDomainService {
+
+    public boolean isEligible(int value) {
+      if (value > 0) {
+        return true;
+      }
+      return false;
+    }
+  }
 }

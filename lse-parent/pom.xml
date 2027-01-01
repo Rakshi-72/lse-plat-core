@@ -256,7 +256,7 @@
                 </executions>
             </plugin>
 
-            <!-- JaCoCo: enforce >= 90% branch coverage on **/domain/** classes -->
+            <!-- JaCoCo: enforce >= 90% branch coverage on *.domain.* classes -->
             <plugin>
                 <groupId>org.jacoco</groupId>
                 <artifactId>jacoco-maven-plugin</artifactId>
@@ -281,6 +281,9 @@
                             <goal>check</goal>
                         </goals>
                         <configuration>
+                            <excludes>
+                                <exclude>**/*$*</exclude>
+                            </excludes>
                             <rules>
                                 <rule>
                                     <element>CLASS</element>
@@ -288,8 +291,7 @@
                                         <include>*.domain.*</include>
                                     </includes>
                                     <excludes>
-                                        <exclude>**/*Test*</exclude>
-                                        <exclude>**/*$*</exclude>
+                                        <exclude>*Test*</exclude>
                                     </excludes>
                                     <limits>
                                         <limit>

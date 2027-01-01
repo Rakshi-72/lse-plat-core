@@ -127,14 +127,21 @@ wf = json.loads(subprocess.check_output(
     ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))", ".github/workflows/lib-release.yml"],
     text=True,
 ))
-step = next(s for s in wf["jobs"]["verify-and-release"]["steps"] if "Bump POMs (multi-module)" in s["name"])
+job = wf["jobs"]["verify-and-release"]
+assert job["concurrency"]["cancel-in-progress"] is False, "Expected concurrency cancel-in-progress: false"
+on_cfg = wf.get("on") or wf.get("true")
+assert on_cfg["workflow_call"]["inputs"]["push-to-main"]["default"] is False, "push-to-main should default to false"
+step = next(s for s in job["steps"] if "Bump POMs (multi-module)" in s["name"])
 run = step["run"]
 assert "org.codehaus.mojo:versions-maven-plugin:2.26.0:set" in run, "Expected pinned versions-maven-plugin:set"
 assert "-DprocessAllModules=true" in run, "Expected -DprocessAllModules=true"
 assert "org.codehaus.mojo:versions-maven-plugin:2.26.0:set-property" in run, "Expected pinned set-property for EXTRA_VERSION_PROPS"
 assert "-DautoLinkItems=false" in run, "Expected -DautoLinkItems=false so active profile properties cannot hijack root updates"
-assert "git push origin HEAD:main" not in run, "lib-release.yml must not push directly to protected main"
-assert 'git push origin "refs/tags/${RELEASE_TAG}"' in run, "Missing tag push"
+assert "git push origin HEAD:main" not in run, "Must use --atomic push behind PUSH_TO_MAIN guard"
+assert 'git push --atomic origin HEAD:refs/heads/main "refs/tags/${RELEASE_TAG}"' in run, "Missing atomic push-to-main"
+assert 'git push origin "refs/tags/${RELEASE_TAG}"' in run, "Missing tag-only push"
+assert run.index("git ls-remote origin refs/heads/main") < run.index("./mvnw -B -DskipTests deploy"), "Moved-main check must run BEFORE deploy"
+assert run.index("git diff --quiet -- ':(glob)**/pom.xml'") < run.index("./mvnw -B -DskipTests deploy"), "Changed-POM guard must run BEFORE deploy"
 
 m_add = re.search(r"^(git add -u -- .+)$", run, re.M)
 assert m_add and m_add.group(1).strip() == "git add -u -- ':(glob)**/pom.xml'", f"Unexpected git add command: {m_add.group(1) if m_add else None!r}"

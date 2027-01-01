@@ -13,10 +13,15 @@ on:
         type: string
         default: "25"
       auto-release:
-        description: "Automatically bump SemVer, deploy, tag, and create a GitHub Release on every merge to main (Option B, tag-only so protected main stays strict)"
+        description: "Automatically bump SemVer, deploy, tag, and create a GitHub Release on every merge to main (Option B)"
         required: false
         type: boolean
         default: true
+      push-to-main:
+        description: "Push chore(release) commit directly to main atomically with the vX.Y.Z tag so main pom.xml stays in sync with tags (Pattern 1). Requires main ruleset without a pull_request gate on personal repos; when false, creates a tag-only release commit."
+        required: false
+        type: boolean
+        default: false
       version-properties:
         description: "Optional comma-separated root pom.xml property names to bump alongside the project version (prefer ${project.version} in dependencyManagement where possible)"
         required: false
@@ -30,6 +35,9 @@ permissions:
 jobs:
   verify-and-release:
     runs-on: ubuntu-latest
+    concurrency:
+      group: lib-release-${{ inputs.artifact-name }}-${{ github.ref }}
+      cancel-in-progress: false
     env:
       LIB_NAME: ${{ inputs.artifact-name }}
     steps:
@@ -110,12 +118,18 @@ jobs:
           !startsWith(github.event.head_commit.message, 'chore(release):')
         run: |
           python3 - <<'PY'
-          import os, pathlib, re, subprocess
+          import os, re, subprocess, xml.etree.ElementTree as ET
           def git(*a): return subprocess.check_output(["git", *a], text=True).strip()
           def pv(s): return tuple(map(int, s.split(".")))
-          txt = pathlib.Path("pom.xml").read_text()
-          stripped = re.sub(r"<parent\b.*?</parent>", "", txt, flags=re.S)
-          pom_v = pv(re.search(r"<version>\s*(\d+\.\d+\.\d+)\s*</version>", stripped).group(1))
+          def local(tag): return tag.split("}", 1)[-1] if isinstance(tag, str) else ""
+          root = ET.parse("pom.xml").getroot()
+          ver_el = next((c for c in root if local(c.tag) == "version"), None)
+          if ver_el is None:
+              parent_el = next((c for c in root if local(c.tag) == "parent"), None)
+              ver_el = next((c for c in parent_el if local(c.tag) == "version"), None) if parent_el is not None else None
+          if ver_el is None or not ver_el.text or not re.fullmatch(r"\d+\.\d+\.\d+", ver_el.text.strip()):
+              raise SystemExit("::error::Could not determine X.Y.Z project version from root pom.xml")
+          pom_v = pv(ver_el.text.strip())
           tags = {pv(t[1:]) for t in git("tag", "--list", "v*").splitlines() if re.fullmatch(r"v\d+\.\d+\.\d+", t.strip())}
           base = max(tags | {pom_v}) if tags else pom_v
           rng = [f"v{'.'.join(map(str, max(tags)))}..HEAD"] if tags else []
@@ -153,6 +167,7 @@ jobs:
           NEXT_VERSION: ${{ steps.semver.outputs.next_version }}
           RELEASE_TAG: ${{ steps.semver.outputs.tag }}
           EXTRA_VERSION_PROPS: ${{ inputs.version-properties }}
+          PUSH_TO_MAIN: ${{ inputs.push-to-main }}
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -177,6 +192,14 @@ jobs:
           PY
           )"
           fi
+          if [ "${PUSH_TO_MAIN}" = "true" ]; then
+            REMOTE_MAIN="$(git ls-remote origin refs/heads/main | awk '{print $1}')"
+            LOCAL_HEAD="$(git rev-parse HEAD)"
+            if [ -z "${REMOTE_MAIN}" ] || [ "${REMOTE_MAIN}" != "${LOCAL_HEAD}" ]; then
+              echo "::error::origin/main moved (${LOCAL_HEAD} -> ${REMOTE_MAIN:-missing}) before deploy; aborting so the newer main run publishes safely."
+              exit 1
+            fi
+          fi
           # Use Maven's own POM model instead of hand-rolled XML/regex rewriting so profiles,
           # namespaces, ${project.*} expressions, external parents, comments, and coordinates are exact.
           ./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.26.0:set \
@@ -196,15 +219,29 @@ jobs:
                 -N
             done <<< "${VALIDATED_PROPS}"
           fi
+          if git diff --quiet -- ':(glob)**/pom.xml'; then
+            echo "::error::No POM files changed for ${RELEASE_TAG}"
+            exit 1
+          fi
           ./mvnw -B -DskipTests deploy
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -u -- ':(glob)**/pom.xml'
-          git diff --cached --quiet && { echo "::error::No POM files changed for ${RELEASE_TAG}"; exit 1; }
-          # Tag-only release commit: tag carries exact bumped POMs without pushing to protected main.
+          git diff --cached --quiet && { echo "::error::No POM files staged for ${RELEASE_TAG}"; exit 1; }
           git commit -m "chore(release): ${RELEASE_TAG} [skip release]"
           git tag -a "$RELEASE_TAG" -m "Release ${RELEASE_TAG}"
-          git push origin "refs/tags/${RELEASE_TAG}"
+          if [ "${PUSH_TO_MAIN}" = "true" ]; then
+            # Pattern 1: atomically advance main and tag together so main pom.xml never drifts from tags.
+            if ! git push --atomic origin HEAD:refs/heads/main "refs/tags/${RELEASE_TAG}"; then
+              echo "::error::Atomic push to main+tag failed after deploy; pushing tag ${RELEASE_TAG} to record the deployed commit, then failing so main/ruleset drift is visible (LSE-70)."
+              git push origin "refs/tags/${RELEASE_TAG}"
+              gh release create "$RELEASE_TAG" --generate-notes --title "$RELEASE_TAG"
+              exit 1
+            fi
+          else
+            # Tag-only release commit: tag carries exact bumped POMs without pushing to protected main.
+            git push origin "refs/tags/${RELEASE_TAG}"
+          fi
           gh release create "$RELEASE_TAG" --generate-notes --title "$RELEASE_TAG"
 
       - name: Deploy immutable artifact to GitHub Packages (manual v* tags)
@@ -212,4 +249,12 @@ jobs:
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./mvnw -B -DskipTests deploy
+        run: |
+          set -euo pipefail
+          EXPECTED_VER="${GITHUB_REF_NAME#v}"
+          ACTUAL_VER="$(./mvnw -B -ntp -N -q org.apache.maven.plugins:maven-help-plugin:3.6.0:evaluate -Dexpression=project.version -DforceStdout | tail -n1 | tr -d '[:space:]')"
+          if [ "${ACTUAL_VER}" != "${EXPECTED_VER}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} expects pom.xml version ${EXPECTED_VER}, found ${ACTUAL_VER:-<missing>}"
+            exit 1
+          fi
+          ./mvnw -B -DskipTests deploy

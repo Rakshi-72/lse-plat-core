@@ -97,4 +97,3 @@ for name, (actual, _) in checks.items():
     print(f"  PASS {name}: {actual}")
 
 echo "MULTI-MODULE MAVEN RELEASE INTEGRATION TEST PASSED."
-PY

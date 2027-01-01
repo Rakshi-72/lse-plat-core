@@ -114,4 +114,29 @@ echo "=== 3. POM apply leaves dependency versions untouched ==="
 )
 echo "  PASS: all 4 POMs + lse.bom.version updated; dependency versions untouched."
 
+echo "=== 4. ElementTree read_project_version edge cases ==="
+python3 - "$SCRIPT" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("bump_version", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+ordered = (
+    '<project xmlns="http://maven.apache.org/POM/4.0.0">'
+    '  <parent><version>1.2.3</version></parent>'
+    '  <properties><version>9.9.9</version></properties>'
+    '  <!-- <version>8.8.8</version> -->'
+    '  <version>0.4.5</version>'
+    '</project>'
+)
+assert mod.read_project_version(ordered) == "0.4.5"
+inherited = (
+    '<project xmlns="http://maven.apache.org/POM/4.0.0">'
+    '  <parent><version>0.7.8</version></parent>'
+    '  <properties><version>9.9.9</version></properties>'
+    '</project>'
+)
+assert mod.read_project_version(inherited) == "0.7.8"
+print("  PASS: ElementTree parser handles properties-before-version, comments, namespaces, and parent fallback.")
+PY
+
 echo "ALL AUTO-RELEASE TESTS PASSED."

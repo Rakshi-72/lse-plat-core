@@ -47,11 +47,11 @@ check_tag_pin() {
   return "$fail"
 }
 
-echo "=== 2. Tag-pin lint (positive @v0.1.4 & negative @main) ==="
+echo "=== 2. Tag-pin lint (positive @vX.Y.Z & negative @main) ==="
 check_tag_pin examples/caller-quarkus-service.yml
-echo "  PASS: @v0.1.4 caller accepted."
+echo "  PASS: pinned caller accepted."
 
-sed 's/@v0.1.4/@main/' examples/caller-quarkus-service.yml > "$TMP/bad-caller.yml"
+sed -E 's/@v[0-9]+\.[0-9]+\.[0-9]+/@main/' examples/caller-quarkus-service.yml > "$TMP/bad-caller.yml"
 if check_tag_pin "$TMP/bad-caller.yml"; then
   echo "  FAIL: @main caller should have been rejected!" >&2
   exit 1
@@ -293,6 +293,85 @@ for path in (
         assert flag in run, f"{path}: missing PR coverage flag {flag}"
     subprocess.run(["bash", "-n"], input=run, text=True, check=True)
     print(f"  PASS: {path} same-session SonarQube Cloud + JaCoCo PR step & gating truth table verified.")
+PY
+
+echo "=== 9. LSE-80 deduplication, versions:set, PR-edit skip, pins & actionlint ==="
+python3 - <<'PY'
+import json, pathlib, re, subprocess
+
+def load_wf(path):
+    return json.loads(subprocess.check_output(
+        ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))", path],
+        text=True,
+    ))
+
+# 9a. Single SemVer script (no duplicated inline Python SemVer logic in workflows)
+for path, step_match in (
+    (".github/workflows/lib-release.yml", "Compute next SemVer"),
+    (".github/workflows/quarkus-service.yml", "Stage 7d"),
+):
+    raw = pathlib.Path(path).read_text()
+    assert "BREAKING[ -]CHANGE:" not in raw and "def pv(" not in raw, f"{path}: duplicated inline SemVer script found"
+    wf = load_wf(path)
+    steps = next(iter(wf["jobs"].values()))["steps"]
+    step = next(s for s in steps if step_match in s["name"])
+    run = step["run"]
+    assert "scripts/ci/bump-version.py" in run and "--compute-only" in run, f"{path}: must invoke bump-version.py --compute-only"
+    assert "secrets.PLAT_CORE_READ_TOKEN" not in run, f"{path}: never interpolate secrets directly into run script"
+    assert step["env"]["PLAT_CORE_READ_TOKEN"] == "${{ secrets.PLAT_CORE_READ_TOKEN }}", f"{path}: pass PLAT_CORE_READ_TOKEN via env"
+    subprocess.run(["bash", "-n"], input=run, text=True, check=True)
+
+# 9b. Stage 7e uses versions:set (no regex POM rewrite) and Stage 8b stages all module POMs
+qs = load_wf(".github/workflows/quarkus-service.yml")
+qs_steps = qs["jobs"]["ci"]["steps"]
+s7e = next(s for s in qs_steps if "Stage 7e" in s["name"])["run"]
+assert "org.codehaus.mojo:versions-maven-plugin:2.26.0:set" in s7e, "Stage 7e must use pinned versions-maven-plugin:set"
+assert "-DprocessAllModules=true" in s7e, "Stage 7e must pass -DprocessAllModules=true"
+assert "git diff --quiet -- ':(glob)**/pom.xml'" in s7e, "Stage 7e must verify POM changed"
+assert "re.subn" not in s7e, "Stage 7e must not rewrite POMs with regex"
+s8b = next(s for s in qs_steps if "Stage 8b" in s["name"])["run"]
+assert "git add -u -- ':(glob)**/pom.xml'" in s8b, "Stage 8b must stage all changed pom.xml files"
+
+# 9c. Skip Maven verify on PR title/body edits (still run when base branch changes)
+def eval_skip_expr(raw, event_name, action, base_changed):
+    expr = re.sub(r"\s+", " ", raw.strip())
+    expr = expr.replace("&&", " and ").replace("||", " or ")
+    expr = expr.replace("github.event_name", "event_name")
+    expr = expr.replace("github.event.action", "action")
+    expr = expr.replace("github.event.changes.base != null", "base_changed")
+    return bool(eval(expr, {"__builtins__": {}}, {"event_name": event_name, "action": action, "base_changed": base_changed}))
+
+skip_cases = [
+    ("push", "", False, True),
+    ("pull_request", "opened", False, True),
+    ("pull_request", "synchronize", False, True),
+    ("pull_request", "edited", False, False),
+    ("pull_request", "edited", True, True),
+]
+for path, job_id in (
+    (".github/workflows/platform-ci.yml", "verify"),
+    (".github/workflows/lib-release.yml", "verify-and-release"),
+    (".github/workflows/quarkus-service.yml", "ci"),
+):
+    cond = load_wf(path)["jobs"][job_id]["if"]
+    for ev, act, bc, exp in skip_cases:
+        got = eval_skip_expr(cond, ev, act, bc)
+        assert got is exp, f"{path}:{job_id} ({ev}/{act}/base={bc}) expected {exp}, got {got}"
+
+# 9d. pr-metadata-check.yml validator-ref default must be a real vX.Y.Z git tag
+pm = load_wf(".github/workflows/pr-metadata-check.yml")
+on_cfg = pm.get("on") or pm.get("true")
+vref = on_cfg["workflow_call"]["inputs"]["validator-ref"]["default"]
+assert re.fullmatch(r"v\d+\.\d+\.\d+", vref), f"validator-ref default must be vX.Y.Z, got {vref!r}"
+tags = set(subprocess.check_output(["git", "tag", "--list", "v*"], text=True).splitlines())
+assert vref in tags, f"validator-ref default {vref!r} does not exist as a git tag"
+
+# 9e. platform-ci.yml runs pinned checksum-verified actionlint v1.7.12
+pc = load_wf(".github/workflows/platform-ci.yml")
+al_step = next(s for s in pc["jobs"]["verify"]["steps"] if "actionlint" in s["name"])["run"]
+assert 'al_ver="1.7.12"' in al_step and "sha256sum -c" in al_step, "actionlint step must be version-pinned and SHA256-verified"
+subprocess.run(["bash", "-n"], input=al_step, text=True, check=True)
+print("  PASS: LSE-80 single bump-version.py, versions:set Stage 7e, PR-edit skip, validator-ref tag, & actionlint verified.")
 PY
 
 echo "ALL LSE-19 LOCAL VERIFICATION CHECKS PASSED."

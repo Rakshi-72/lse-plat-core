@@ -42,9 +42,17 @@ on:
         required: false
         type: string
         default: ""
+      platform-ref:
+        description: "Optional pinned @vX.Y.Z tag of Rakshi-72/lse-plat-core for scripts/ci/bump-version.py (auto-detected from caller workflow pin when empty)"
+        required: false
+        type: string
+        default: ""
     secrets:
       SONAR_TOKEN:
         description: "Optional SonarQube Cloud token for CI-based analysis and JaCoCo PR coverage"
+        required: false
+      PLAT_CORE_READ_TOKEN:
+        description: "Optional read token if Rakshi-72/lse-plat-core is private"
         required: false
 
 permissions:
@@ -53,6 +61,7 @@ permissions:
 
 jobs:
   verify-and-release:
+    if: github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.base != null
     runs-on: ubuntu-latest
     concurrency:
       group: lib-release-${{ inputs.artifact-name }}-${{ github.ref }}
@@ -184,50 +193,29 @@ jobs:
           github.ref == 'refs/heads/main' &&
           !contains(github.event.head_commit.message, '[skip release]') &&
           !startsWith(github.event.head_commit.message, 'chore(release):')
+        env:
+          PLATFORM_REF_INPUT: ${{ inputs.platform-ref }}
+          PLAT_CORE_READ_TOKEN: ${{ secrets.PLAT_CORE_READ_TOKEN }}
         run: |
-          python3 - <<'PY'
-          import os, re, subprocess, xml.etree.ElementTree as ET
-          def git(*a): return subprocess.check_output(["git", *a], text=True).strip()
-          def pv(s): return tuple(map(int, s.split(".")))
-          def local(tag): return tag.split("}", 1)[-1] if isinstance(tag, str) else ""
-          root = ET.parse("pom.xml").getroot()
-          ver_el = next((c for c in root if local(c.tag) == "version"), None)
-          if ver_el is None:
-              parent_el = next((c for c in root if local(c.tag) == "parent"), None)
-              ver_el = next((c for c in parent_el if local(c.tag) == "version"), None) if parent_el is not None else None
-          if ver_el is None or not ver_el.text or not re.fullmatch(r"\d+\.\d+\.\d+", ver_el.text.strip()):
-              raise SystemExit("::error::Could not determine X.Y.Z project version from root pom.xml")
-          pom_v = pv(ver_el.text.strip())
-          tags = {pv(t[1:]) for t in git("tag", "--list", "v*").splitlines() if re.fullmatch(r"v\d+\.\d+\.\d+", t.strip())}
-          base = max(tags | {pom_v}) if tags else pom_v
-          rng = [f"v{'.'.join(map(str, max(tags)))}..HEAD"] if tags else []
-          log = git("log", *rng, "--format=%s%n%b%n---END---")
-          has_breaking, has_feat, found = False, False, False
-          for msg in (c.strip() for c in log.split("---END---") if c.strip()):
-              s = msg.splitlines()[0].strip()
-              if s.lower().startswith("chore(release):") or "[skip release]" in msg.lower():
-                  continue
-              found = True
-              if re.search(r"(^[a-z]+(\([^)]+\))?!:|BREAKING[ -]CHANGE:)", msg, re.M):
-                  has_breaking = True; break
-              if re.search(r"^feat(\([^)]+\))?:", s):
-                  has_feat = True
-          if not found:
-              nxt = base; bump = "none"
-          else:
-              maj, mino, pat = base
-              if maj == 0:
-                  # Pre-production (0.x): normal -> 0.1.1, major/breaking -> 0.2.0
-                  bump, nxt = ("minor", (0, mino + 1, 0)) if has_breaking else ("patch", (0, mino, pat + 1))
-              else:
-                  # Post-production (>= 1.0.0): standard SemVer (breaking -> 2.0.0+)
-                  bump, nxt = ("major", (maj + 1, 0, 0)) if has_breaking else ("minor", (maj, mino + 1, 0)) if has_feat else ("patch", (maj, mino, pat + 1))
-              while nxt in tags: nxt = (nxt[0], nxt[1], nxt[2] + 1)
-          ver = ".".join(map(str, nxt))
-          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
-              fh.write(f"next_version={ver}\ntag=v{ver}\nbump={bump}\n")
-          print(f"Computed next_version={ver} bump={bump}")
-          PY
+          set -euo pipefail
+          PLAT_REF="${PLATFORM_REF_INPUT}"
+          if [ -z "${PLAT_REF}" ]; then
+            PLAT_REF="$(grep -hEo 'Rakshi-72/lse-plat-core/\.github/workflows/(lib-release|quarkus-service|lse-ci)\.yml@v[0-9]+\.[0-9]+\.[0-9]+' .github/workflows/*.yml .github/workflows/*.yaml 2>/dev/null | head -n1 | sed 's/.*@//' || true)"
+          fi
+          if [[ ! "${PLAT_REF}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Could not determine pinned @vX.Y.Z tag for Rakshi-72/lse-plat-core (pass inputs.platform-ref if needed); got '${PLAT_REF}'"
+            exit 1
+          fi
+          BUMP_SCRIPT="$(mktemp)"
+          trap 'rm -f "${BUMP_SCRIPT}"' EXIT
+          if [ -n "${PLAT_CORE_READ_TOKEN}" ]; then
+            GH_TOKEN="${PLAT_CORE_READ_TOKEN}" gh api \
+              "repos/Rakshi-72/lse-plat-core/contents/scripts/ci/bump-version.py?ref=${PLAT_REF}" \
+              -H "Accept: application/vnd.github.raw" > "${BUMP_SCRIPT}"
+          else
+            curl -fsSL "https://raw.githubusercontent.com/Rakshi-72/lse-plat-core/${PLAT_REF}/scripts/ci/bump-version.py" -o "${BUMP_SCRIPT}"
+          fi
+          python3 "${BUMP_SCRIPT}" --compute-only
 
       - name: Bump POMs (multi-module), deploy to GitHub Packages, push tag & create GitHub Release (Option B)
         if: steps.semver.outputs.bump != '' && steps.semver.outputs.bump != 'none'

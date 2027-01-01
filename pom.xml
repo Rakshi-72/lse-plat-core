@@ -6,7 +6,7 @@
 
     <groupId>com.lse</groupId>
     <artifactId>lse-plat-parent</artifactId>
-    <version>0.1.10</version>
+    <version>0.1.11</version>
     <packaging>pom</packaging>
 
     <name>LetsScheduleEventz Platform Aggregator</name>

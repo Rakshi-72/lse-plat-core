@@ -75,6 +75,9 @@ jobs:
       - name: Verify Option B auto-release SemVer bumper & POM updater tests
         run: bash scripts/ci/test-auto-release.sh
 
+      - name: End-to-end test — lib-release.yml Pattern 1 & tag-only multi-module releases
+        run: bash scripts/ci/test-lib-release-e2e.sh
+
   auto-release:
     if: >-
       github.event_name == 'push' &&

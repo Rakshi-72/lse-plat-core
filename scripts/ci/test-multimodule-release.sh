@@ -96,4 +96,6 @@ if errors:
 for name, (actual, _) in checks.items():
     print(f"  PASS {name}: {actual}")
 
+PY
+
 echo "MULTI-MODULE MAVEN RELEASE INTEGRATION TEST PASSED."

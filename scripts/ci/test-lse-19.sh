@@ -226,4 +226,38 @@ PY
 echo "=== 7. Real Maven multi-module release integration ==="
 bash scripts/ci/test-multimodule-release.sh
 
+echo "=== 8. SonarQube Cloud + JaCoCo PR coverage step contract (LSE-60) ==="
+python3 - <<'PY'
+import json, subprocess
+
+for path, step_match in (
+    (".github/workflows/lib-release.yml", "SonarQube Cloud analysis"),
+    (".github/workflows/quarkus-service.yml", "SonarQube Cloud analysis"),
+):
+    wf = json.loads(subprocess.check_output(
+        ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))", path],
+        text=True,
+    ))
+    on_cfg = wf.get("on") or wf.get("true")
+    inputs = on_cfg["workflow_call"]["inputs"]
+    secrets = on_cfg["workflow_call"]["secrets"]
+    assert inputs["sonar-enabled"]["default"] is False, f"{path}: sonar-enabled must default to false"
+    assert secrets["SONAR_TOKEN"]["required"] is False, f"{path}: SONAR_TOKEN must be optional"
+    steps = next(iter(wf["jobs"].values()))["steps"]
+    step = next(s for s in steps if step_match in s["name"])
+    cond = step["if"]
+    assert "inputs.sonar-enabled" in cond, f"{path}: missing sonar-enabled guard"
+    assert "head.repo.full_name == github.repository" in cond, f"{path}: missing fork-PR guard"
+    assert "chore(release):" in cond and "[skip release]" in cond, f"{path}: missing release-commit skip"
+    assert step["env"]["SONAR_TOKEN"] == "${{ secrets.SONAR_TOKEN }}", f"{path}: SONAR_TOKEN must be passed via env"
+    run = step["run"]
+    assert "secrets.SONAR_TOKEN" not in run, f"{path}: never interpolate secrets directly into run script"
+    assert "org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar" in run, f"{path}: expected pinned sonar-maven-plugin:5.9.0.7382"
+    assert "-Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml" in run, f"{path}: missing JaCoCo XML report path"
+    for flag in ("-Dsonar.pullrequest.key=", "-Dsonar.pullrequest.branch=", "-Dsonar.pullrequest.base="):
+        assert flag in run, f"{path}: missing PR coverage flag {flag}"
+    subprocess.run(["bash", "-n"], input=run, text=True, check=True)
+    print(f"  PASS: {path} SonarQube Cloud + JaCoCo PR step verified.")
+PY
+
 echo "ALL LSE-19 LOCAL VERIFICATION CHECKS PASSED."

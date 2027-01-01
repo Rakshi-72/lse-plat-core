@@ -215,4 +215,7 @@ with tempfile.TemporaryDirectory() as td:
 print("  PASS: property validation, -DautoLinkItems=false, single+multi-module git add, & detached tag verified.")
 PY
 
+echo "=== 7. Real Maven multi-module release integration ==="
+bash scripts/ci/test-multimodule-release.sh
+
 echo "ALL LSE-19 LOCAL VERIFICATION CHECKS PASSED."

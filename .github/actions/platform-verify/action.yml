@@ -29,6 +29,20 @@ runs:
         }
         echo "Verified: Lombok dependency rejected by maven-enforcer-plugin."
 
+    - name: Negative test — JaCoCo domain coverage gate must fail on uncovered domain class
+      shell: bash
+      run: |
+        if output=$(./mvnw -B -f tests/jacoco-domain-negative-fixture/pom.xml verify 2>&1); then
+          echo "::error::Expected JaCoCo domain coverage gate to FAIL verify, but it passed!"
+          exit 1
+        fi
+        echo "$output"
+        echo "$output" | grep -q "Bundle: org.jacoco" || {
+          echo "::error::Fixture failed, but NOT due to JaCoCo coverage check!"
+          exit 1
+        }
+        echo "Verified: Uncovered domain class rejected by JaCoCo domain coverage gate."
+
     - name: Verify reusable CI workflows, Renovate preset & negative lint checks (LSE-19)
       shell: bash
       run: bash scripts/ci/test-lse-19.sh

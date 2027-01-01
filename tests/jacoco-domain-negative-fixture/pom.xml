@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.lse</groupId>
+        <artifactId>lse-service-parent</artifactId>
+        <version>0.1.12</version>
+        <relativePath>../../lse-parent/pom.xml</relativePath>
+    </parent>
+
+    <artifactId>jacoco-domain-negative-fixture</artifactId>
+    <packaging>jar</packaging>
+    <name>Negative Test Fixture: JaCoCo Domain Coverage</name>
+    <description>Deliberately contains an uncovered domain class to prove the JaCoCo domain branch gate fails the build (LSE-72). Excluded from root modules.</description>
+
+    <properties>
+        <maven.compiler.release>25</maven.compiler.release>
+        <junit-jupiter.version>5.11.3</junit-jupiter.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.junit</groupId>
+                <artifactId>junit-bom</artifactId>
+                <version>${junit-jupiter.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <release>25</release>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

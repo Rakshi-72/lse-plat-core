@@ -285,7 +285,7 @@
                                 <rule>
                                     <element>CLASS</element>
                                     <includes>
-                                        <include>**/domain/**</include>
+                                        <include>*.domain.*</include>
                                     </includes>
                                     <excludes>
                                         <exclude>**/*Test*</exclude>

@@ -373,6 +373,7 @@ jobs:
           fi
 
       - name: Stage 8 — Commit bumped pom.xml and atomically push main + release tag (Option B)
+        id: push-release-refs
         if: steps.semver.outputs.bump != '' && steps.semver.outputs.bump != 'none'
         env:
           RELEASE_TAG: ${{ steps.semver.outputs.tag }}

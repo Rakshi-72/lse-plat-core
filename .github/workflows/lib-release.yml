@@ -13,10 +13,15 @@ on:
         type: string
         default: "25"
       auto-release:
-        description: "Automatically bump SemVer, deploy, tag, and create a GitHub Release on every merge to main (Option B)"
+        description: "Automatically bump SemVer, deploy, tag, and create a GitHub Release on every merge to main (Option B, tag-only so protected main stays strict)"
         required: false
         type: boolean
         default: true
+      version-properties:
+        description: "Optional comma-separated root pom.xml property names to bump alongside the project version (prefer ${project.version} in dependencyManagement where possible)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -142,36 +147,63 @@ jobs:
           print(f"Computed next_version={ver} bump={bump}")
           PY
 
-      - name: Bump POM, deploy to GitHub Packages, push tag & create GitHub Release (Option B)
+      - name: Bump POMs (multi-module), deploy to GitHub Packages, push tag & create GitHub Release (Option B)
         if: steps.semver.outputs.bump != '' && steps.semver.outputs.bump != 'none'
         env:
           NEXT_VERSION: ${{ steps.semver.outputs.next_version }}
           RELEASE_TAG: ${{ steps.semver.outputs.tag }}
+          EXTRA_VERSION_PROPS: ${{ inputs.version-properties }}
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import os, pathlib, re
-          ver = os.environ["NEXT_VERSION"]
-          p = pathlib.Path("pom.xml")
-          txt = p.read_text()
-          pm = re.search(r"<parent\b.*?</parent>", txt, flags=re.S)
-          pe = pm.end() if pm else 0
-          sm = re.search(r"<(properties|dependencies|dependencyManagement|build|modules)\b", txt[pe:])
-          we = pe + sm.start() if sm else len(txt)
-          win, n = re.subn(r"(<version>\s*)[^<\s]+(\s*</version>)", rf"\g<1>{ver}\g<2>", txt[pe:we], count=1)
-          if n != 1: raise SystemExit("Could not locate project <version> in pom.xml")
-          p.write_text(txt[:pe] + win + txt[we:])
+          VALIDATED_PROPS=""
+          if [ -n "${EXTRA_VERSION_PROPS}" ]; then
+            VALIDATED_PROPS="$(python3 - <<'PY'
+          import os, sys, xml.etree.ElementTree as ET
+          def local(tag): return tag.split("}", 1)[-1] if isinstance(tag, str) else ""
+          root = ET.parse("pom.xml").getroot()
+          declared = {
+              local(prop.tag)
+              for child in root if local(child.tag) == "properties"
+              for prop in child if local(prop.tag)
+          }
+          requested = list(dict.fromkeys(p.strip() for p in os.environ["EXTRA_VERSION_PROPS"].split(",") if p.strip()))
+          missing = [p for p in requested if p not in declared]
+          if missing:
+              sys.exit(f"::error::version-properties not declared in root pom.xml <properties>: {', '.join(missing)}")
+          print("\n".join(requested))
           PY
+          )"
+          fi
+          # Use Maven's own POM model instead of hand-rolled XML/regex rewriting so profiles,
+          # namespaces, ${project.*} expressions, external parents, comments, and coordinates are exact.
+          ./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.26.0:set \
+            -DnewVersion="${NEXT_VERSION}" \
+            -DgenerateBackupPoms=false \
+            -DprocessAllModules=true
+          if [ -n "${VALIDATED_PROPS}" ]; then
+            while IFS= read -r prop; do
+              [ -z "$prop" ] && continue
+              # autoLinkItems=false keeps the update on direct root <project>/<properties>
+              # instead of letting an active profile override take precedence.
+              ./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.26.0:set-property \
+                -Dproperty="${prop}" \
+                -DnewVersion="${NEXT_VERSION}" \
+                -DautoLinkItems=false \
+                -DgenerateBackupPoms=false \
+                -N
+            done <<< "${VALIDATED_PROPS}"
+          fi
           ./mvnw -B -DskipTests deploy
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add pom.xml
+          git add -u -- ':(glob)**/pom.xml'
+          git diff --cached --quiet && { echo "::error::No POM files changed for ${RELEASE_TAG}"; exit 1; }
+          # Tag-only release commit: tag carries exact bumped POMs without pushing to protected main.
           git commit -m "chore(release): ${RELEASE_TAG} [skip release]"
           git tag -a "$RELEASE_TAG" -m "Release ${RELEASE_TAG}"
-          git push origin HEAD:main
           git push origin "refs/tags/${RELEASE_TAG}"
           gh release create "$RELEASE_TAG" --generate-notes --title "$RELEASE_TAG"
 

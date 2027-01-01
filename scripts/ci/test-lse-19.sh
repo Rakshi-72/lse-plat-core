@@ -118,4 +118,104 @@ mkdir -p "$TMP/repo/docs/state-machines"
   echo "  PASS: Stale *.mmd drift detected by git diff --exit-code."
 )
 
+echo "=== 6. lib-release.yml multi-module tag-only release & git log range ==="
+python3 - <<'PY'
+import json, os, pathlib, re, subprocess, tempfile, textwrap
+
+wf = json.loads(subprocess.check_output(
+    ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.safe_load(File.read(ARGV[0])))", ".github/workflows/lib-release.yml"],
+    text=True,
+))
+step = next(s for s in wf["jobs"]["verify-and-release"]["steps"] if "Bump POMs (multi-module)" in s["name"])
+run = step["run"]
+assert "org.codehaus.mojo:versions-maven-plugin:2.26.0:set" in run, "Expected pinned versions-maven-plugin:set"
+assert "-DprocessAllModules=true" in run, "Expected -DprocessAllModules=true"
+assert "org.codehaus.mojo:versions-maven-plugin:2.26.0:set-property" in run, "Expected pinned set-property for EXTRA_VERSION_PROPS"
+assert "-DautoLinkItems=false" in run, "Expected -DautoLinkItems=false so active profile properties cannot hijack root updates"
+assert "git push origin HEAD:main" not in run, "lib-release.yml must not push directly to protected main"
+assert 'git push origin "refs/tags/${RELEASE_TAG}"' in run, "Missing tag push"
+
+m_add = re.search(r"^(git add -u -- .+)$", run, re.M)
+assert m_add and m_add.group(1).strip() == "git add -u -- ':(glob)**/pom.xml'", f"Unexpected git add command: {m_add.group(1) if m_add else None!r}"
+git_add_cmd = m_add.group(1).strip()
+
+m_val = re.search(r"python3 - <<'PY'\n(.*?)\n\s*PY", run, re.S)
+assert m_val, "Expected root version-properties validator script before versions:set"
+validator_code = textwrap.dedent(m_val.group(1))
+assert run.index("python3 - <<'PY'") < run.index("versions-maven-plugin:2.26.0:set"), "Property validation must run before versions:set and deploy"
+
+assert "while IFS= read -r prop; do" in run and 'done <<< "${VALIDATED_PROPS}"' in run, "Expected loop to iterate validated newline-delimited list"
+
+# Test root version-properties validator + multiline/duplicate handling (declared/already-at-target ok; missing or profile/plugin-only rejected)
+with tempfile.TemporaryDirectory() as td:
+    root = pathlib.Path(td)
+    (root / "pom.xml").write_text(
+        '<project xmlns="http://maven.apache.org/POM/4.0.0">\n'
+        "  <build><plugins><plugin><configuration><properties><plugin.only.version>0.1.0</plugin.only.version></properties></configuration></plugin></plugins></build>\n"
+        "  <properties><lib.version>0.1.0</lib.version><same.version>0.1.1</same.version><!-- comment --></properties>\n"
+        "  <profiles><profile><id>opt</id><activation><activeByDefault>true</activeByDefault></activation>"
+        "<properties><profile.only.version>0.1.0</profile.only.version></properties></profile></profiles>\n"
+        "</project>\n"
+    )
+    ok = subprocess.run(["python3", "-c", validator_code], cwd=root, env=dict(os.environ, EXTRA_VERSION_PROPS="lib.version,\n same.version, lib.version,"), capture_output=True, text=True)
+    assert ok.returncode == 0, f"Valid declared props rejected: {ok.stderr}"
+    assert ok.stdout.splitlines() == ["lib.version", "same.version"], f"Unexpected validated list: {ok.stdout!r}"
+    for bad in ("typo.version", "profile.only.version", "plugin.only.version"):
+        res = subprocess.run(["python3", "-c", validator_code], cwd=root, env=dict(os.environ, EXTRA_VERSION_PROPS=f"lib.version,\n {bad}"), capture_output=True, text=True)
+        assert res.returncode != 0 and bad in res.stderr, f"Expected failure for {bad}, got rc={res.returncode} stderr={res.stderr!r}"
+
+# Test actual git add command on both single-module and multi-module repos
+for label, files, expected in (
+    ("single-module", ["pom.xml"], ["pom.xml"]),
+    ("multi-module", ["pom.xml", "mod/pom.xml", "mod/deep/pom.xml"], ["mod/deep/pom.xml", "mod/pom.xml", "pom.xml"]),
+):
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        g = lambda *a: subprocess.check_output(["git", *a], cwd=root, text=True).strip()
+        g("init", "-q", "-b", "main")
+        g("config", "user.email", "ci@lse.local")
+        g("config", "user.name", "LSE CI")
+        for rel in files + ["other.txt"]:
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("v0\n")
+        g("add", ".")
+        g("commit", "-q", "-m", "init")
+        for rel in files + ["other.txt"]:
+            (root / rel).write_text("v1\n")
+        subprocess.run(["bash", "-c", git_add_cmd], cwd=root, check=True)
+        staged = sorted(g("diff", "--cached", "--name-only").splitlines())
+        assert staged == sorted(expected), f"{label}: expected {expected}, got {staged}"
+
+# Verify detached release tag graph: next commit D on main yields only D in v0.1.1..HEAD
+with tempfile.TemporaryDirectory() as td:
+    root = pathlib.Path(td)
+    g = lambda *a: subprocess.check_output(["git", *a], cwd=root, text=True).strip()
+    g("init", "-q", "-b", "main")
+    g("config", "user.email", "ci@lse.local")
+    g("config", "user.name", "LSE CI")
+    (root / "pom.xml").write_text("<project><version>0.1.0</version></project>\n")
+    g("add", ".")
+    g("commit", "-q", "-m", "chore: base")
+    g("tag", "v0.1.0")
+    (root / "README.md").write_text("merge B\n")
+    g("add", "README.md")
+    g("commit", "-q", "-m", "fix: change B")
+    main_b = g("rev-parse", "HEAD")
+    (root / "pom.xml").write_text("<project><version>0.1.1</version></project>\n")
+    g("add", "pom.xml")
+    g("commit", "-q", "-m", "chore(release): v0.1.1 [skip release]")
+    g("tag", "v0.1.1")
+    g("checkout", "-q", "-B", "main", main_b)
+    (root / "README.md").write_text("merge D\n")
+    g("add", "README.md")
+    g("commit", "-q", "-m", "fix: change D")
+    log = g("log", "v0.1.1..HEAD", "--format=%s")
+    assert log == "fix: change D", f"Expected only D in v0.1.1..HEAD, got: {log!r}"
+print("  PASS: property validation, -DautoLinkItems=false, single+multi-module git add, & detached tag verified.")
+PY
+
+echo "=== 7. Real Maven multi-module release integration ==="
+bash scripts/ci/test-multimodule-release.sh
+
 echo "ALL LSE-19 LOCAL VERIFICATION CHECKS PASSED."

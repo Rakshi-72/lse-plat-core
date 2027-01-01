@@ -27,6 +27,25 @@ on:
         required: false
         type: string
         default: ""
+      sonar-enabled:
+        description: "Run CI-based SonarQube Cloud scan with JaCoCo PR new-code coverage after Maven verify (disable Automatic Analysis in SonarCloud UI first)"
+        required: false
+        type: boolean
+        default: false
+      sonar-organization:
+        description: "SonarCloud organization key (defaults to lowercased repository owner)"
+        required: false
+        type: string
+        default: ""
+      sonar-project-key:
+        description: "SonarCloud project key (defaults to <owner>_<repo>)"
+        required: false
+        type: string
+        default: ""
+    secrets:
+      SONAR_TOKEN:
+        description: "Optional SonarQube Cloud token for CI-based analysis and JaCoCo PR coverage"
+        required: false
 
 permissions:
   contents: write
@@ -89,11 +108,60 @@ jobs:
           server-password: GITHUB_TOKEN
           cache: maven
 
-      - name: Maven verify (Spotless, Enforcer/no-Lombok, unit, JaCoCo, Testcontainers)
+      - name: Maven verify & optional SonarQube Cloud analysis (JaCoCo PR new-code coverage)
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./mvnw -B verify
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_ELIGIBLE: >-
+            ${{ inputs.sonar-enabled &&
+                ((github.event_name == 'push' &&
+                  github.ref == 'refs/heads/main' &&
+                  !contains(github.event.head_commit.message, '[skip release]') &&
+                  !startsWith(github.event.head_commit.message, 'chore(release):')) ||
+                 (github.event_name == 'pull_request' &&
+                  github.event.pull_request.head.repo.full_name == github.repository)) }}
+          SONAR_ORG_INPUT: ${{ inputs.sonar-organization }}
+          SONAR_KEY_INPUT: ${{ inputs.sonar-project-key }}
+          REPO_FULL: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_REF: ${{ github.head_ref }}
+          PR_BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          mvn_args=(-B verify)
+          if [ "${SONAR_ELIGIBLE}" = "true" ]; then
+            if [ -z "${SONAR_TOKEN}" ]; then
+              echo "::notice::SONAR_TOKEN secret is absent; skipping SonarQube Cloud scan."
+            else
+              OWNER="${REPO_FULL%%/*}"
+              REPO_NAME="${REPO_FULL#*/}"
+              SONAR_ORG="${SONAR_ORG_INPUT:-$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')}"
+              SONAR_KEY="${SONAR_KEY_INPUT:-${OWNER}_${REPO_NAME}}"
+              # Run sonar:sonar in the SAME Maven session as verify so multi-module reactors
+              # resolve sibling modules directly from the reactor instead of local ~/.m2.
+              mvn_args=(
+                -B -ntp verify
+                org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar
+                "-Dsonar.host.url=https://sonarcloud.io"
+                "-Dsonar.organization=${SONAR_ORG}"
+                "-Dsonar.projectKey=${SONAR_KEY}"
+                "-Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml"
+              )
+              if [ "${EVENT_NAME}" = "pull_request" ]; then
+                # Explicit PR coordinates report JaCoCo coverage strictly on changed lines (New Code).
+                mvn_args+=(
+                  "-Dsonar.pullrequest.key=${PR_NUMBER}"
+                  "-Dsonar.pullrequest.branch=${PR_HEAD_REF}"
+                  "-Dsonar.pullrequest.base=${PR_BASE_REF}"
+                  "-Dsonar.pullrequest.provider=GitHub"
+                  "-Dsonar.pullrequest.github.repository=${REPO_FULL}"
+                )
+              fi
+            fi
+          fi
+          ./mvnw "${mvn_args[@]}"
 
       - name: Secret scan (Gitleaks OSS)
         uses: gitleaks/gitleaks-action@v2

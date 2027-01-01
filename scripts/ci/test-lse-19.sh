@@ -321,7 +321,7 @@ for path, step_match in (
     assert step["env"]["PLAT_CORE_READ_TOKEN"] == "${{ secrets.PLAT_CORE_READ_TOKEN }}", f"{path}: pass PLAT_CORE_READ_TOKEN via env"
     subprocess.run(["bash", "-n"], input=run, text=True, check=True)
 
-# 9b. Stage 7e uses versions:set (no regex POM rewrite) and Stage 8b stages all module POMs
+# 9b. Stage 7e POM bump plus LSE-73 release serialization, guards, and publish order
 qs = load_wf(".github/workflows/quarkus-service.yml")
 qs_steps = qs["jobs"]["ci"]["steps"]
 s7e = next(s for s in qs_steps if "Stage 7e" in s["name"])["run"]
@@ -329,8 +329,25 @@ assert "org.codehaus.mojo:versions-maven-plugin:2.26.0:set" in s7e, "Stage 7e mu
 assert "-DprocessAllModules=true" in s7e, "Stage 7e must pass -DprocessAllModules=true"
 assert "git diff --quiet -- ':(glob)**/pom.xml'" in s7e, "Stage 7e must verify POM changed"
 assert "re.subn" not in s7e, "Stage 7e must not rewrite POMs with regex"
-s8b = next(s for s in qs_steps if "Stage 8b" in s["name"])["run"]
-assert "git add -u -- ':(glob)**/pom.xml'" in s8b, "Stage 8b must stage all changed pom.xml files"
+
+concurrency = qs["jobs"]["ci"]["concurrency"]
+assert concurrency["cancel-in-progress"] is False, "Service release concurrency must never cancel an active release"
+assert "github.ref == 'refs/heads/main'" in concurrency["group"], "Main releases must use the serialized release group"
+assert "startsWith(github.ref, 'refs/tags/v')" in concurrency["group"], "v* tags must share the serialized release group"
+
+manual = next(s for s in qs_steps if "Validate manual release tag against Maven project version" in s["name"])
+assert manual["if"] == "startsWith(github.ref, 'refs/tags/v')", "Manual release tag guard must run for every v* tag"
+assert "help:evaluate" in manual["run"] and "-Dexpression=project.version" in manual["run"], "Tag guard must read Maven's resolved project version"
+assert '[[ "${RELEASE_TAG}" != "v${POM_VERSION}" ]]' in manual["run"], "Tag guard must reject tag/POM mismatches"
+
+release = next(s for s in qs_steps if "Stage 8 — Commit bumped pom.xml and atomically push main + release tag" in s["name"])["run"]
+assert "git add -u -- ':(glob)**/pom.xml'" in release, "Release step must stage all changed POMs"
+assert "git fetch --no-tags origin main" in release and 'if [[ "${remote_main_sha}" != "${base_sha}" ]]' in release, "Release step must reject moved main"
+assert 'git push --atomic origin HEAD:refs/heads/main "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"' in release, "Release refs must be pushed atomically"
+assert release.index("git fetch --no-tags origin main") < release.index("git commit -m") < release.index("git push --atomic origin"), "Main check and atomic ref push must occur in order"
+image = next(s for s in qs_steps if "Stage 9 — Build & push immutable OCI image" in s["name"])
+assert qs_steps.index(next(s for s in qs_steps if "Stage 8 — Commit bumped pom.xml" in s["name"])) < qs_steps.index(image), "Release refs must be pushed before image publication"
+assert not any("Note GitOps digest-bump hook" in s["name"] for s in qs_steps), "Unimplemented Stage 9 GitOps placeholder must be removed"
 
 # 9c. PR title/body edits never trigger or skip Maven verify; only metadata validation reruns
 def pr_types(path):

@@ -8,11 +8,12 @@ trap 'rm -rf "$TMP"' EXIT
 
 init_repo() {
   local dir="$1"
-  mkdir -p "$dir/lse-bom" "$dir/lse-parent" "$dir/tests/lombok-ban-fixture"
+  mkdir -p "$dir/lse-bom" "$dir/lse-parent" "$dir/tests/lombok-ban-fixture" "$dir/tests/jacoco-domain-negative-fixture"
   cp "$ROOT/pom.xml" "$dir/pom.xml"
   cp "$ROOT/lse-bom/pom.xml" "$dir/lse-bom/pom.xml"
   cp "$ROOT/lse-parent/pom.xml" "$dir/lse-parent/pom.xml"
   cp "$ROOT/tests/lombok-ban-fixture/pom.xml" "$dir/tests/lombok-ban-fixture/pom.xml"
+  cp "$ROOT/tests/jacoco-domain-negative-fixture/pom.xml" "$dir/tests/jacoco-domain-negative-fixture/pom.xml"
   # Normalize copied POMs to 0.1.0 so tests stay valid after Option B bumps live repo versions.
   (
     cd "$dir"
@@ -21,7 +22,8 @@ init_repo() {
       --pom-file lse-bom/pom.xml \
       --pom-file lse-parent/pom.xml \
       --prop-file lse-parent/pom.xml:lse.bom.version \
-      --parent-pom-file tests/lombok-ban-fixture/pom.xml >/dev/null
+      --parent-pom-file tests/lombok-ban-fixture/pom.xml \
+      --parent-pom-file tests/jacoco-domain-negative-fixture/pom.xml >/dev/null
   )
   git -C "$dir" init -q
   git -C "$dir" config user.email "ci@lse.local"
@@ -101,12 +103,14 @@ echo "=== 3. POM apply leaves dependency versions untouched ==="
     --pom-file lse-bom/pom.xml \
     --pom-file lse-parent/pom.xml \
     --prop-file lse-parent/pom.xml:lse.bom.version \
-    --parent-pom-file tests/lombok-ban-fixture/pom.xml
+    --parent-pom-file tests/lombok-ban-fixture/pom.xml \
+    --parent-pom-file tests/jacoco-domain-negative-fixture/pom.xml
   grep -q "<version>0.2.3</version>" pom.xml
   grep -q "<version>0.2.3</version>" lse-bom/pom.xml
   grep -q "<version>0.2.3</version>" lse-parent/pom.xml
   grep -q "<lse.bom.version>0.2.3</lse.bom.version>" lse-parent/pom.xml
   grep -q "<version>0.2.3</version>" tests/lombok-ban-fixture/pom.xml
+  grep -q "<version>0.2.3</version>" tests/jacoco-domain-negative-fixture/pom.xml
   # Verify dependency versions were NOT touched
   grep -q "<quarkus.platform.version>3.40.2.1</quarkus.platform.version>" lse-bom/pom.xml
   grep -q "<lse.archunit.version>1.5.1</lse.archunit.version>" lse-bom/pom.xml

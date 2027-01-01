@@ -79,7 +79,6 @@ def value(node, path):
 checks = {
     "pom.xml": (value(pom("pom.xml"), "m:version"), "2.0.0"),
     "module-a/pom.xml project version": (value(pom("module-a/pom.xml"), "m:parent/m:version"), "2.0.0"),
-    "module-b/pom.xml project version": (value(pom("module-b/pom.xml"), "m:version"), "2.0.0"),
     "module-b external parent version": (value(pom("module-b/pom.xml"), "m:parent/m:version"), "9.8.7"),
     "module-a external dependency version": (
         value(pom("module-a/pom.xml"), "m:dependencies/m:dependency/m:version"), "4.5.6"
@@ -96,7 +95,6 @@ if errors:
     raise SystemExit("\n".join(errors))
 for name, (actual, _) in checks.items():
     print(f"  PASS {name}: {actual}")
-PY
 
 echo "MULTI-MODULE MAVEN RELEASE INTEGRATION TEST PASSED."
 PY

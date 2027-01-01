@@ -1,20 +1,29 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": "Shared Renovate preset for LetsScheduleEventz (lse) repositories (LSE-19, ADR-006).",
-  "extends": ["config:recommended", ":semanticCommits"],
-  "labels": ["dependencies"],
+  "extends": [
+    "config:recommended",
+    ":semanticCommits"
+  ],
+  "labels": [
+    "dependencies"
+  ],
   "prConcurrentLimit": 3,
   "packageRules": [
     {
       "description": "Use Google's Maven Central mirror to avoid repo.maven.apache.org HTTP 429 rate limits on shared runners",
-      "matchDatasources": ["maven"],
+      "matchDatasources": [
+        "maven"
+      ],
       "registryUrls": [
         "https://maven-central.storage-download.googleapis.com/maven2/"
       ]
     },
     {
       "description": "Look up internal LSE platform BOM/parent from GitHub Packages (downstream repos; disabled inside lse-plat-core)",
-      "matchDatasources": ["maven"],
+      "matchDatasources": [
+        "maven"
+      ],
       "matchPackageNames": [
         "com.lse:lse-bom",
         "com.lse:lse-service-parent"
@@ -25,7 +34,9 @@
     },
     {
       "description": "Look up internal LSE core-library artifacts from GitHub Packages",
-      "matchDatasources": ["maven"],
+      "matchDatasources": [
+        "maven"
+      ],
       "matchPackageNames": [
         "com.lse:lse-lib-core-platform-base",
         "com.lse:lse-core-kernel",
@@ -45,7 +56,10 @@
         "^io\\.quarkus\\.platform:",
         "^org\\.apache\\.maven\\.wrapper:"
       ],
-      "matchUpdateTypes": ["patch", "minor"],
+      "matchUpdateTypes": [
+        "patch",
+        "minor"
+      ],
       "automerge": true,
       "automergeType": "pr",
       "platformAutomerge": false
@@ -58,35 +72,31 @@
         "^io\\.quarkus\\.platform:",
         "^org\\.apache\\.maven\\.wrapper:"
       ],
-      "matchUpdateTypes": ["major"],
+      "matchUpdateTypes": [
+        "major"
+      ],
       "automerge": false,
-      "addLabels": ["major-upgrade"]
+      "addLabels": [
+        "major-upgrade"
+      ]
     },
     {
       "description": "Never propose Lombok (banned by ADR-006 / maven-enforcer-plugin)",
-      "matchPackageNames": ["org.projectlombok:lombok"],
+      "matchPackageNames": [
+        "org.projectlombok:lombok"
+      ],
       "enabled": false
-    },
-    {
-      "description": "Auto-merge patch and minor updates for reusable lse-plat-core workflows when CI passes",
-      "matchManagers": ["custom.regex"],
-      "matchUpdateTypes": ["patch", "minor"],
-      "automerge": true,
-      "automergeType": "pr",
-      "platformAutomerge": false
-    },
-    {
-      "description": "Hold major reusable workflow tag bumps for human review",
-      "matchManagers": ["custom.regex"],
-      "matchUpdateTypes": ["major"],
-      "automerge": false,
-      "addLabels": ["major-upgrade"]
     },
     {
       "description": "Group and auto-merge patch/minor GitHub Actions updates when CI passes",
       "groupName": "github-actions",
-      "matchManagers": ["github-actions"],
-      "matchUpdateTypes": ["patch", "minor"],
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "patch",
+        "minor"
+      ],
       "automerge": true,
       "automergeType": "pr",
       "platformAutomerge": false
@@ -94,23 +104,16 @@
     {
       "description": "Hold major GitHub Actions upgrades for human review",
       "groupName": "github-actions-major",
-      "matchManagers": ["github-actions"],
-      "matchUpdateTypes": ["major"],
-      "automerge": false,
-      "addLabels": ["major-upgrade"]
-    }
-  ],
-  "customManagers": [
-    {
-      "description": "Bump SemVer tag pins on Rakshi-72/lse-plat-core reusable GitHub Actions workflows",
-      "customType": "regex",
-      "fileMatch": ["^\\.github/workflows/.*\\.ya?ml$"],
-      "matchStrings": [
-        "uses:\\s*Rakshi-72/lse-plat-core/\\.github/workflows/[^@\\s]+@(?<currentValue>v\\d+\\.\\d+\\.\\d+)"
+      "matchManagers": [
+        "github-actions"
       ],
-      "datasourceTemplate": "github-releases",
-      "depNameTemplate": "Rakshi-72/lse-plat-core",
-      "versioningTemplate": "semver"
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "automerge": false,
+      "addLabels": [
+        "major-upgrade"
+      ]
     }
   ]
 }

@@ -345,6 +345,7 @@ release_step = next(s for s in qs_steps if s.get("id") == "push-release-refs")
 release = release_step["run"]
 assert "git add -u -- ':(glob)**/pom.xml'" in release, "Release step must stage all changed POMs"
 assert "git fetch --no-tags origin main" in release and 'if [[ "${remote_main_sha}" != "${base_sha}" ]]' in release, "Release step must reject moved main"
+assert "do not re-run this workflow" in release and "newer releasable commit on main" in release and "another releasable push to main is needed" in release, "Stale-main error must explain the actual recovery path"
 assert 'git push --atomic origin HEAD:refs/heads/main "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"' in release, "Release refs must be pushed atomically"
 assert release.index("git fetch --no-tags origin main") < release.index("git commit -m") < release.index("git push --atomic origin"), "Main check and atomic ref push must occur in order"
 subprocess.run(["bash", "-n"], input=manual["run"], text=True, check=True)

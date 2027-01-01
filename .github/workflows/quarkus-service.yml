@@ -233,9 +233,9 @@ jobs:
             exit 0
           fi
           mkdir -p /tmp/oasdiff
-          git show "${prev_tag}:${spec}" > "/tmp/oasdiff/base.$(echo "${spec##*.}")"
+          git show "${prev_tag}:${spec}" > "/tmp/oasdiff/base.${spec##*.}"
           curl -fsSL "https://github.com/Tufin/oasdiff/releases/download/v${OASDIFF_VERSION}/oasdiff_${OASDIFF_VERSION}_linux_amd64.tar.gz" | tar -xz -C /tmp/oasdiff oasdiff
-          /tmp/oasdiff/oasdiff breaking --fail-on ERR "/tmp/oasdiff/base.$(echo "${spec##*.}")" "$spec"
+          /tmp/oasdiff/oasdiff breaking --fail-on ERR "/tmp/oasdiff/base.${spec##*.}" "$spec"
 
       - name: Stage 5 — AsyncAPI 3.1.0 & CloudEvents JSON Schema checks (eda/edsoa)
         if: inputs.arch == 'eda' || inputs.arch == 'edsoa'
